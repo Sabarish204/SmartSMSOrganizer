@@ -13,6 +13,8 @@ import {
 } from '@lucide/angular';
 import { CategoryId, getCategoryMeta } from '../../core/models/category.model';
 import { HapticsService } from '../../core/services/haptics.service';
+import { Capacitor } from '@capacitor/core';
+import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
 import { CategoryBadgeComponent } from '../../shared/components/category-badge/category-badge.component';
@@ -45,10 +47,27 @@ type InboxFilter = 'all' | 'unread' | 'pinned' | 'archived';
   template: `
     <div class="page-shell">
       <app-page-header title="Inbox" [subtitle]="subtitle()">
-        <button actions type="button" class="icon-btn" aria-label="Refresh inbox" (click)="simulateRefresh()">
-          <svg lucideRefreshCw [size]="18" [class.spin]="refreshing()"></svg>
+        <button actions type="button" class="icon-btn" aria-label="Refresh inbox" (click)="refreshInbox()">
+          <svg lucideRefreshCw [size]="18" [class.spin]="refreshing() || smsSync.isSyncing()"></svg>
         </button>
       </app-page-header>
+
+      @if (store.dataSource() === 'device' && store.readSmsPermission() !== 'granted') {
+        <div class="preview-banner sync-banner" role="status">
+          <div class="sync-copy">
+            <strong>Allow SMS access to load your inbox</strong>
+            <span>Messages stay 100% offline on your phone.</span>
+            <button type="button" class="btn-primary btn-sm" (click)="refreshInbox()">
+              Grant &amp; Sync SMS
+            </button>
+          </div>
+        </div>
+      } @else if (smsSync.isSyncing()) {
+        <div class="preview-banner" role="status">
+          <strong>Syncing device SMS…</strong>
+          <span>{{ smsSync.importedCount() }} processed offline.</span>
+        </div>
+      }
 
       <div class="search-input-wrap search-gap">
         <svg lucideSearch [size]="18"></svg>
@@ -74,7 +93,7 @@ type InboxFilter = 'all' | 'unread' | 'pinned' | 'archived';
         }
       </div>
 
-      @if (refreshing()) {
+      @if (refreshing() || (smsSync.isSyncing() && filtered().length === 0)) {
         <app-skeleton-list [count]="4" />
       } @else if (filtered().length === 0) {
         <app-empty-state
@@ -163,7 +182,8 @@ type InboxFilter = 'all' | 'unread' | 'pinned' | 'archived';
   `,
 })
 export class InboxPageComponent implements OnInit {
-  private readonly store = inject(SyntheticDataService);
+  readonly store = inject(SyntheticDataService);
+  readonly smsSync = inject(SmsSyncService);
   private readonly route = inject(ActivatedRoute);
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
@@ -181,7 +201,11 @@ export class InboxPageComponent implements OnInit {
   ];
 
   readonly categoryLabel = computed(() => getCategoryMeta(this.activeCategory()).label);
-  readonly subtitle = computed(() => `${this.filtered().length} threads · synthetic preview`);
+  readonly subtitle = computed(() =>
+    this.store.dataSource() === 'device'
+      ? `${this.filtered().length} threads · on device`
+      : `${this.filtered().length} threads · synthetic preview`
+  );
 
   readonly filtered = computed(() => {
     const f = this.filter();
@@ -220,7 +244,25 @@ export class InboxPageComponent implements OnInit {
     return formatRelativeTime(ts);
   }
 
-  simulateRefresh(): void {
+  async refreshInbox(): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      this.refreshing.set(true);
+      try {
+        const res = await this.smsSync.requestPermissionsAndSync();
+        if (this.store.readSmsPermission() === 'granted') {
+          this.toast.show(
+            res.inserted > 0 ? `Imported ${res.inserted} new SMS` : 'Inbox is up to date',
+            'success'
+          );
+        } else {
+          this.toast.show('SMS permission needed to read device messages', 'warning');
+        }
+      } finally {
+        this.refreshing.set(false);
+      }
+      return;
+    }
+
     this.refreshing.set(true);
     setTimeout(() => {
       this.refreshing.set(false);

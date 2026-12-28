@@ -1,7 +1,8 @@
-import { Component, OnDestroy, OnInit, inject } from '@angular/core';
-import { RouterOutlet } from '@angular/router';
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
+import { Subscription, filter } from 'rxjs';
 import { AppLockService } from './core/security/app-lock.service';
 import { AppLoggerService } from './core/services/app-logger.service';
 import { SmsSyncService } from './core/services/sms-sync.service';
@@ -20,6 +21,9 @@ import { ToastHostComponent } from './shared/components/toast-host/toast-host.co
   styleUrl: './app.scss',
 })
 export class App implements OnInit, OnDestroy {
+  @ViewChild('appViewport') private appViewport?: ElementRef<HTMLElement>;
+
+  private readonly router = inject(Router);
   private readonly theme = inject(ThemeService);
   private readonly database = inject(DatabaseService);
   private readonly smsSync = inject(SmsSyncService);
@@ -29,12 +33,19 @@ export class App implements OnInit, OnDestroy {
 
   readonly title = 'SmartSMS Organizer';
   private appStateHandle: PluginListenerHandle | null = null;
+  private navSub: Subscription | null = null;
 
   ngOnInit(): void {
+    this.navSub = this.router.events
+      .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
+      .subscribe(() => {
+        this.appViewport?.nativeElement.scrollTo({ top: 0, behavior: 'auto' });
+      });
     void this.initialize();
   }
 
   ngOnDestroy(): void {
+    this.navSub?.unsubscribe();
     void this.smsSync.stopLiveListener();
     void this.appStateHandle?.remove();
   }
@@ -55,6 +66,7 @@ export class App implements OnInit, OnDestroy {
       const summary = await this.database.initialize();
       if (this.database.status() === 'ready') {
         await this.smsSync.startLiveListener();
+        await this.smsSync.initializeAndSyncOnLaunch();
       }
       this.logger.info('App', 'Initialized', {
         theme: this.theme.resolvedTheme(),

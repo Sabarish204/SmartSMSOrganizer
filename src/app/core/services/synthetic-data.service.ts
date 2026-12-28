@@ -40,6 +40,10 @@ export class SyntheticDataService {
   readonly searchHistory = signal<string[]>(['HDFC', 'IndiGo', 'Blue Tokai', 'OTP']);
   readonly dashboardSections = signal<DashboardSectionConfig[]>(DEFAULT_DASHBOARD_SECTIONS);
 
+  readonly dataSource = signal<'synthetic' | 'device'>('synthetic');
+  readonly readSmsPermission = signal<'unknown' | 'prompt' | 'granted' | 'denied'>('unknown');
+  readonly isDefaultSmsApp = signal(false);
+
   // Local UI preferences (preview until Phase 3/7/9)
   readonly otpAutoCleanupEnabled = signal(false);
   readonly otpRetentionDays = signal<number>(7);
@@ -50,6 +54,35 @@ export class SyntheticDataService {
   readonly isDriveConnectedPreview = signal(true);
   readonly backupFrequency = signal<'manual' | 'daily' | 'weekly'>('daily');
   readonly backupWifiOnly = signal(true);
+
+  clearForDeviceMode(): void {
+    this.dataSource.set('device');
+    this.conversations.set([]);
+    this.messages.set([]);
+    this.transactions.set([]);
+    this.reminders.set([]);
+    this.blockedSenders.set([]);
+    this.rules.set([]);
+    this.backupHistory.set([]);
+    this.searchHistory.set([]);
+  }
+
+  hydrateDeviceData(payload: {
+    conversations: ConversationItem[];
+    messages: SmsMessageItem[];
+    transactions: TransactionItem[];
+    reminders: ReminderItem[];
+    blockedSenders: BlockedSenderItem[];
+    rules: ClassificationRuleItem[];
+  }): void {
+    this.dataSource.set('device');
+    this.conversations.set(payload.conversations);
+    this.messages.set(payload.messages);
+    this.transactions.set(payload.transactions);
+    this.reminders.set(payload.reminders);
+    this.blockedSenders.set(payload.blockedSenders);
+    this.rules.set(payload.rules);
+  }
 
   readonly totalMessages = computed(() =>
     this.conversations().reduce((sum, c) => sum + c.messageCount, 0)

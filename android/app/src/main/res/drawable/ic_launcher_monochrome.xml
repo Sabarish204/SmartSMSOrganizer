@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Single-color SMS bubble outline + organized lines for Android 13-16 themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,30 L74,30 C79.5,30 84,34.5 84,40 L84,60 C84,65.5 79.5,70 74,70 L46,70 L31,79.5 C29.6,80.3 28,79.3 28,77.7 L28,68.5 C25.6,66.6 24,63.5 24,60 L24,40 C24,34.5 28.5,30 34,30 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35,41 L71,41 C72.4,41 73.5,42.1 73.5,43.5 C73.5,44.9 72.4,46 71,46 L35,46 C33.6,46 32.5,44.9 32.5,43.5 C32.5,42.1 33.6,41 35,41 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35,51 L63,51 C64.4,51 65.5,52.1 65.5,53.5 C65.5,54.9 64.4,56 63,56 L35,56 C33.6,56 32.5,54.9 32.5,53.5 C32.5,52.1 33.6,51 35,51 Z" />
+</vector>

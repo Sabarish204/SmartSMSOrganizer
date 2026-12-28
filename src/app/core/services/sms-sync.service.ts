@@ -4,11 +4,32 @@ import {
   NOTIFICATION_PLUGIN,
   SMS_READER_PLUGIN,
   SMS_RECEIVER_PLUGIN,
+  SMS_ROLE_PLUGIN,
 } from '../native/native-plugins';
 import type { IncomingSmsEvent } from '../native/plugins.types';
+import { CategoryId } from '../models/category.model';
+import {
+  BlockedSenderItem,
+  ClassificationRuleItem,
+  ConversationItem,
+  ReminderItem,
+  SmsMessageItem,
+  TransactionItem,
+  TransactionType,
+} from '../models/sms.model';
 import { CategoryDao } from '../../data-access/dao/category.dao';
+import { DatabaseService } from '../../data-access/database/database.service';
+import type {
+  BlockedSenderRow,
+  ClassificationRuleRow,
+  ConversationRow,
+  ReminderRow,
+  SmsMessageRow,
+  TransactionRow,
+} from '../../data-access/models/db-entities';
 import { SmartOrganizationService } from '../engines/smart-organization.service';
 import { AppLoggerService } from './app-logger.service';
+import { SyntheticDataService } from './synthetic-data.service';
 
 export interface SyncResult {
   processed: number;
@@ -16,18 +37,134 @@ export interface SyncResult {
   duplicates: number;
 }
 
+const AVATAR_PALETTE = [
+  '#2563eb',
+  '#0ea5e9',
+  '#10b981',
+  '#8b5cf6',
+  '#f97316',
+  '#ec4899',
+  '#6366f1',
+  '#14b8a6',
+];
+
+const VALID_CATEGORIES = new Set<CategoryId>([
+  'all',
+  'personal',
+  'banking',
+  'transactions',
+  'otp',
+  'bills',
+  'promotions',
+  'offers',
+  'travel',
+  'business',
+  'spam',
+  'unknown',
+]);
+
 @Injectable({ providedIn: 'root' })
 export class SmsSyncService {
   private readonly organizer = inject(SmartOrganizationService);
   private readonly categoryDao = inject(CategoryDao);
+  private readonly db = inject(DatabaseService);
+  private readonly store = inject(SyntheticDataService);
   private readonly logger = inject(AppLoggerService);
   private readonly reader = inject(SMS_READER_PLUGIN);
   private readonly receiver = inject(SMS_RECEIVER_PLUGIN);
   private readonly notifications = inject(NOTIFICATION_PLUGIN);
+  private readonly smsRole = inject(SMS_ROLE_PLUGIN);
 
   readonly isSyncing = signal(false);
   readonly lastSyncAt = signal<number | null>(null);
+  readonly lastError = signal<string | null>(null);
+  readonly importedCount = signal(0);
   private listenerHandle: PluginListenerHandle | null = null;
+
+  /**
+   * Called once on native Android startup after SQLite initialization.
+   * Switches UI away from synthetic preview data, prompts runtime SMS/Contacts/Notification
+   * permissions if needed, imports existing device SMS into SQLite, and hydrates all screens.
+   */
+  async initializeAndSyncOnLaunch(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    this.store.clearForDeviceMode();
+
+    try {
+      await this.hydrateStoreFromDatabase();
+    } catch {
+      // Fresh DB may be empty on first launch.
+    }
+
+    await this.requestPermissionsAndSync();
+  }
+
+  /**
+   * Requests SMS, Contacts, and Notification permissions, reads existing device SMS,
+   * resolves contact names, persists organized records in SQLite, and refreshes UI state.
+   */
+  async requestPermissionsAndSync(maxMessages = 1500, pageSize = 150): Promise<SyncResult> {
+    if (!Capacitor.isNativePlatform()) {
+      return { processed: 0, inserted: 0, duplicates: 0 };
+    }
+
+    this.lastError.set(null);
+
+    try {
+      let perms = await this.reader.checkPermissions();
+      if (perms.readSms !== 'granted' || perms.readContacts !== 'granted') {
+        perms = await this.reader.requestPermissions();
+      }
+
+      const granted = perms.readSms === 'granted';
+      this.store.readSmsPermission.set(granted ? 'granted' : 'denied');
+
+      // Request notification permission (Android 13+) without blocking SMS import if denied.
+      try {
+        const notifStatus = await this.notifications.checkPermission();
+        if (!notifStatus.granted) {
+          await this.notifications.requestPermission();
+        }
+      } catch {
+        // Optional notification prompt failure should not prevent SMS sync.
+      }
+
+      try {
+        const role = await this.smsRole.getRoleStatus();
+        this.store.isDefaultSmsApp.set(role.isDefaultSmsApp);
+      } catch {
+        this.store.isDefaultSmsApp.set(false);
+      }
+
+      if (!granted) {
+        this.lastError.set('SMS permission denied. Grant permission to organize existing messages.');
+        return { processed: 0, inserted: 0, duplicates: 0 };
+      }
+
+      const result = await this.importSystemMessages(maxMessages, pageSize);
+      await this.syncContactNames();
+      await this.hydrateStoreFromDatabase();
+      return result;
+    } catch {
+      this.lastError.set('Could not read SMS from device. Please retry after checking app permissions.');
+      this.logger.error('SmsSync', 'Permission or sync error', 'SMS_SYNC_ERROR');
+      return { processed: 0, inserted: 0, duplicates: 0 };
+    }
+  }
+
+  async requestDefaultSmsRole(): Promise<boolean> {
+    if (!Capacitor.isNativePlatform()) return false;
+    try {
+      const res = await this.smsRole.requestDefaultSmsRole();
+      this.store.isDefaultSmsApp.set(res.granted);
+      if (res.granted) {
+        await this.requestPermissionsAndSync();
+      }
+      return res.granted;
+    } catch {
+      return false;
+    }
+  }
 
   async startLiveListener(): Promise<void> {
     if (!Capacitor.isNativePlatform() || this.listenerHandle) return;
@@ -59,6 +196,9 @@ export class SmsSyncService {
 
     if (events.length > 0) {
       this.lastSyncAt.set(Date.now());
+      if (Capacitor.isNativePlatform() && inserted > 0) {
+        await this.hydrateStoreFromDatabase();
+      }
       this.logger.info('SmsSync', 'Drained headless SMS buffer', {
         processed: events.length,
         inserted,
@@ -107,6 +247,12 @@ export class SmsSyncService {
         }
         hasMore = batch.hasMore;
         offset += batch.messages.length;
+        this.importedCount.set(processed);
+
+        // Hydrate early after first batch so user sees real messages immediately.
+        if (Capacitor.isNativePlatform() && processed <= pageSize && processed > 0) {
+          await this.hydrateStoreFromDatabase();
+        }
         if (batch.messages.length === 0) break;
       }
 
@@ -135,6 +281,10 @@ export class SmsSyncService {
       isRead: false,
     });
 
+    if (Capacitor.isNativePlatform() && !result.duplicate && result.messageId !== null) {
+      await this.hydrateStoreFromDatabase();
+    }
+
     if (notifyUser && !result.duplicate && result.messageId !== null) {
       const cat = await this.categoryDao.findById(result.classification.categoryId);
       const allowed = cat ? cat.notifications_enabled === 1 : true;
@@ -153,4 +303,204 @@ export class SmsSyncService {
 
     return { messageId: result.messageId, duplicate: result.duplicate };
   }
+
+  async hydrateStoreFromDatabase(): Promise<void> {
+    if (this.db.status() !== 'ready') return;
+
+    const [convRows, msgRows, txRows, remRows, blockedRows, ruleRows, starredRows] =
+      await Promise.all([
+        this.db.query<ConversationRow>(
+          'SELECT * FROM conversations ORDER BY is_pinned DESC, last_message_at DESC LIMIT 500'
+        ),
+        this.db.query<SmsMessageRow>(
+          'SELECT * FROM sms_messages WHERE is_deleted_local = 0 ORDER BY timestamp_ms DESC LIMIT 2000'
+        ),
+        this.db.query<TransactionRow>(
+          'SELECT * FROM transactions ORDER BY tx_timestamp_ms DESC LIMIT 500'
+        ),
+        this.db.query<ReminderRow>('SELECT * FROM reminders ORDER BY due_at_ms ASC LIMIT 200'),
+        this.db.query<BlockedSenderRow>('SELECT * FROM blocked_senders ORDER BY blocked_at DESC'),
+        this.db.query<ClassificationRuleRow>(
+          'SELECT * FROM classification_rules ORDER BY priority DESC'
+        ),
+        this.db.query<{ message_id: number }>('SELECT message_id FROM starred_messages'),
+      ]);
+
+    const starredIds = new Set(starredRows.map((r) => r.message_id));
+    const msgToConv = new Map<number, number>();
+    const msgToTx = new Map<number, number>();
+
+    for (const m of msgRows) msgToConv.set(m.id, m.conversation_id);
+    for (const t of txRows) msgToTx.set(t.message_id, t.id);
+
+    const conversations: ConversationItem[] = convRows.map((c) => {
+      const displayName = c.display_name?.trim() || c.sender_address;
+      const cat = normalizeCategory(c.primary_category_id);
+      return {
+        id: c.id,
+        senderAddress: c.sender_address,
+        displayName,
+        initials: makeInitials(displayName),
+        avatarColor: pickAvatarColor(displayName),
+        primaryCategoryId: cat,
+        lastMessagePreview: c.last_message_preview ?? '',
+        lastMessageAt: c.last_message_at,
+        unreadCount: c.unread_count,
+        messageCount: c.message_count,
+        isPinned: c.is_pinned === 1,
+        isArchived: c.is_archived === 1,
+        isMuted: c.is_muted === 1,
+        isBlocked: c.is_blocked === 1,
+        isImportant: cat === 'banking' || cat === 'transactions' || cat === 'otp' || cat === 'bills' || c.is_pinned === 1,
+        defaultSimSlot: c.default_sub_id && c.default_sub_id > 1 ? 1 : 0,
+      };
+    });
+
+    const messages: SmsMessageItem[] = msgRows.map((m) => ({
+      id: m.id,
+      conversationId: m.conversation_id,
+      address: m.address,
+      body: m.body,
+      direction: m.direction,
+      timestampMs: m.timestamp_ms,
+      isRead: m.is_read === 1,
+      isStarred: starredIds.has(m.id),
+      categoryId: normalizeCategory(m.category_id),
+      categorySource:
+        m.category_source === 'manual'
+          ? 'manual'
+          : m.category_source === 'user_rule'
+            ? 'user_rule'
+            : 'rule',
+      simSlot: m.sim_slot_index === 1 ? 1 : 0,
+      simLabel: m.sim_slot_index === 1 ? 'SIM 2' : 'SIM 1',
+      status:
+        m.status === 'sent' || m.status === 'delivered' || m.status === 'failed'
+          ? m.status
+          : 'received',
+      otpCode: m.otp_code ?? undefined,
+      transactionId: msgToTx.get(m.id),
+    }));
+
+    const transactions: TransactionItem[] = txRows.map((t) => ({
+      id: t.id,
+      messageId: t.message_id,
+      conversationId: msgToConv.get(t.message_id) ?? 0,
+      txType: normalizeTxType(t.tx_type),
+      amountMinor: t.amount_minor,
+      currency: 'INR',
+      bankName: t.bank_name ?? 'Bank / UPI',
+      accountLast4: t.account_last4 ?? '••••',
+      merchant: t.merchant ?? t.bank_name ?? 'Transaction',
+      referenceNo: t.reference_no ?? undefined,
+      balanceMinor: t.balance_minor ?? undefined,
+      timestampMs: t.tx_timestamp_ms,
+      confidence: t.confidence,
+      isAmbiguous: t.is_ambiguous === 1,
+      isManualOverride: t.is_manual_override === 1,
+      categoryTag: t.tx_type === 'bill_due' ? 'Bills' : 'Banking',
+    }));
+
+    const reminders: ReminderItem[] = remRows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      description: r.description ?? '',
+      type: r.reminder_type,
+      dueAtMs: r.snoozed_until_ms ?? r.due_at_ms,
+      recurrence: parseRecurrence(r.recurrence_rule),
+      status: r.status === 'completed' || r.status === 'snoozed' ? r.status : 'pending',
+      amountMinor: r.amount_minor ?? undefined,
+      linkedMessageId: r.message_id ?? undefined,
+    }));
+
+    const blockedSenders: BlockedSenderItem[] = blockedRows.map((b) => ({
+      id: b.id,
+      address: b.address_raw,
+      reason: b.reason ?? 'Blocked sender',
+      blockedAtMs: b.blocked_at,
+    }));
+
+    const rules: ClassificationRuleItem[] = ruleRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      matchField: r.match_field,
+      matchType: r.match_type,
+      pattern: r.pattern,
+      targetCategoryId: normalizeCategory(r.target_category_id),
+      isEnabled: r.is_enabled === 1,
+      hitCount: r.hit_count,
+    }));
+
+    this.store.hydrateDeviceData({
+      conversations,
+      messages,
+      transactions,
+      reminders,
+      blockedSenders,
+      rules,
+    });
+  }
+
+  private async syncContactNames(): Promise<void> {
+    try {
+      const perms = await this.reader.checkPermissions();
+      if (perms.readContacts !== 'granted') return;
+
+      const rows = await this.db.query<{ id: number; sender_address: string }>(
+        `SELECT id, sender_address FROM conversations
+         WHERE (display_name IS NULL OR display_name = '')
+         LIMIT 200`
+      );
+      if (rows.length === 0) return;
+
+      const addresses = Array.from(new Set(rows.map((r) => r.sender_address)));
+      const { contacts } = await this.reader.resolveContacts({ phoneNumbers: addresses });
+
+      for (const row of rows) {
+        const match = contacts[row.sender_address];
+        if (match?.displayName) {
+          await this.db.run('UPDATE conversations SET display_name = ? WHERE id = ?', [
+            match.displayName,
+            row.id,
+          ]);
+        }
+      }
+    } catch {
+      // Optional contact enrichment failure should never block inbox hydration.
+    }
+  }
+}
+
+function normalizeCategory(raw: string): CategoryId {
+  return VALID_CATEGORIES.has(raw as CategoryId) ? (raw as CategoryId) : 'unknown';
+}
+
+function normalizeTxType(raw: string): TransactionType {
+  if (raw === 'debit' || raw === 'credit' || raw === 'refund' || raw === 'bill_due') {
+    return raw;
+  }
+  return 'debit';
+}
+
+function parseRecurrence(raw: string | null): ReminderItem['recurrence'] {
+  if (raw === 'daily' || raw === 'weekly' || raw === 'monthly' || raw === 'yearly') {
+    return raw;
+  }
+  return undefined;
+}
+
+function makeInitials(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '#';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+function pickAvatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
 }

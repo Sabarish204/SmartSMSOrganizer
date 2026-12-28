@@ -14,6 +14,7 @@ import {
 } from '@lucide/angular';
 import { CategoryId, MESSAGE_CATEGORIES } from '../../core/models/category.model';
 import { HapticsService } from '../../core/services/haptics.service';
+import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
 import { AppCardComponent } from '../../shared/components/app-card/app-card.component';
@@ -58,6 +59,28 @@ import { formatInrMinor, formatRelativeTime } from '../../shared/utils/formatter
           </button>
         </div>
       </app-page-header>
+
+      @if (store.dataSource() === 'device' && store.readSmsPermission() !== 'granted') {
+        <div class="preview-banner sync-banner" role="status">
+          <div class="sync-copy">
+            <strong>SMS permission needed</strong>
+            <span>Allow SMS &amp; Contacts access to automatically read and organize your existing messages.</span>
+            <div class="sync-actions">
+              <button type="button" class="btn-primary btn-sm" (click)="grantAndSync()">
+                Grant &amp; Sync SMS
+              </button>
+              <button type="button" class="btn-secondary btn-sm" (click)="setDefaultSms()">
+                Set Default App
+              </button>
+            </div>
+          </div>
+        </div>
+      } @else if (smsSync.isSyncing()) {
+        <div class="preview-banner" role="status">
+          <strong>Organizing your messages…</strong>
+          <span>Processed {{ smsSync.importedCount() }} SMS offline on this device.</span>
+        </div>
+      }
 
       @for (section of store.dashboardSections(); track section.id) {
         @if (section.visible) {
@@ -313,6 +336,7 @@ import { formatInrMinor, formatRelativeTime } from '../../shared/utils/formatter
 })
 export class DashboardPageComponent {
   readonly store = inject(SyntheticDataService);
+  readonly smsSync = inject(SmsSyncService);
   readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
@@ -361,5 +385,22 @@ export class DashboardPageComponent {
     }
     await this.haptics.light();
     this.toast.show('OTP copied to clipboard', 'success');
+  }
+
+  async grantAndSync(): Promise<void> {
+    const res = await this.smsSync.requestPermissionsAndSync();
+    if (this.store.readSmsPermission() === 'granted') {
+      this.toast.show(`Synced ${res.processed} SMS messages`, 'success');
+    } else {
+      this.toast.show('SMS permission required to organize messages', 'warning');
+    }
+  }
+
+  async setDefaultSms(): Promise<void> {
+    const granted = await this.smsSync.requestDefaultSmsRole();
+    this.toast.show(
+      granted ? 'SmartSMS Organizer is now default SMS app' : 'Default SMS role not granted',
+      granted ? 'success' : 'warning'
+    );
   }
 }

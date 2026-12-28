@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
     name = "SmsReader",
     permissions = [
         Permission(strings = [Manifest.permission.READ_SMS], alias = "readSms"),
+        Permission(strings = [Manifest.permission.RECEIVE_SMS], alias = "receiveSms"),
         Permission(strings = [Manifest.permission.READ_CONTACTS], alias = "readContacts")
     ]
 )
@@ -53,6 +54,7 @@ class SmsReaderPlugin : Plugin() {
 
     private fun buildPermissionStatus(): JSObject = JSObject().apply {
         put("readSms", getPermissionState("readSms").toString().lowercase())
+        put("receiveSms", getPermissionState("receiveSms").toString().lowercase())
         put("readContacts", getPermissionState("readContacts").toString().lowercase())
     }
 
@@ -66,6 +68,8 @@ class SmsReaderPlugin : Plugin() {
             try {
                 val count = queryTotalCount(null, null)
                 call.resolve(JSObject().apply { put("total", count) })
+            } catch (e: SecurityException) {
+                call.reject("READ_SMS permission denied", "PERMISSION_DENIED", e)
             } catch (e: Exception) {
                 call.reject("Failed to count messages", "PLATFORM_ERROR", e)
             }
@@ -98,7 +102,6 @@ class SmsReaderPlugin : Plugin() {
                 val selection = selectionParts.joinToString(" AND ").ifEmpty { null }
                 val args = selectionArgs.toTypedArray().ifEmpty { null }
 
-                val total = queryTotalCount(selection, args)
                 val projection = arrayOf(
                     Telephony.Sms._ID,
                     Telephony.Sms.THREAD_ID,
@@ -114,54 +117,70 @@ class SmsReaderPlugin : Plugin() {
                 )
 
                 val messages = JSArray()
+                var total = 0
+                // Avoid SQL LIMIT/OFFSET in sortOrder: Android 11+ / OxygenOS TelephonyProvider rejects it on some devices.
                 context.contentResolver.query(
                     Telephony.Sms.CONTENT_URI,
                     projection,
                     selection,
                     args,
-                    "${Telephony.Sms.DATE} DESC LIMIT $limit OFFSET $offset"
+                    "${Telephony.Sms.DATE} DESC"
                 )?.use { cursor ->
-                    val idIdx = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
-                    val threadIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
-                    val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-                    val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
-                    val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
-                    val sentIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE_SENT)
-                    val readIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.READ)
-                    val seenIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.SEEN)
-                    val typeIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+                    total = cursor.count
+                    if (offset >= total) {
+                        call.resolve(JSObject().apply {
+                            put("messages", messages)
+                            put("totalCount", total)
+                            put("hasMore", false)
+                        })
+                        return@launch
+                    }
+
+                    val idIdx = cursor.getColumnIndex(Telephony.Sms._ID)
+                    val threadIdx = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                    val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
+                    val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
+                    val sentIdx = cursor.getColumnIndex(Telephony.Sms.DATE_SENT)
+                    val readIdx = cursor.getColumnIndex(Telephony.Sms.READ)
+                    val seenIdx = cursor.getColumnIndex(Telephony.Sms.SEEN)
+                    val typeIdx = cursor.getColumnIndex(Telephony.Sms.TYPE)
                     val subIdx = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
 
-                    while (cursor.moveToNext()) {
-                        val type = cursor.getInt(typeIdx)
-                        val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
-                            type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
-                            type == Telephony.Sms.MESSAGE_TYPE_QUEUED
-                        val item = JSObject().apply {
-                            put("systemId", cursor.getLong(idIdx))
-                            put("threadId", cursor.getLong(threadIdx))
-                            put("address", cursor.getString(addrIdx) ?: "Unknown")
-                            put("body", cursor.getString(bodyIdx) ?: "")
-                            put("direction", if (isOutgoing) "outgoing" else "incoming")
-                            put("timestampMs", cursor.getLong(dateIdx))
-                            val sentMs = cursor.getLong(sentIdx)
-                            if (sentMs > 0) put("dateSentMs", sentMs)
-                            put("isRead", cursor.getInt(readIdx) == 1)
-                            put("isSeen", cursor.getInt(seenIdx) == 1)
-                            if (subIdx >= 0 && !cursor.isNull(subIdx)) {
-                                put("subId", cursor.getInt(subIdx))
-                            }
-                            put(
-                                "status",
-                                when (type) {
-                                    Telephony.Sms.MESSAGE_TYPE_SENT -> "sent"
-                                    Telephony.Sms.MESSAGE_TYPE_FAILED -> "failed"
-                                    Telephony.Sms.MESSAGE_TYPE_QUEUED -> "queued"
-                                    else -> "received"
+                    if (cursor.moveToPosition(offset)) {
+                        var readCount = 0
+                        do {
+                            val type = if (typeIdx >= 0 && !cursor.isNull(typeIdx)) cursor.getInt(typeIdx) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                            val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
+                                type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
+                                type == Telephony.Sms.MESSAGE_TYPE_QUEUED
+                            val item = JSObject().apply {
+                                put("systemId", if (idIdx >= 0 && !cursor.isNull(idIdx)) cursor.getLong(idIdx) else 0L)
+                                put("threadId", if (threadIdx >= 0 && !cursor.isNull(threadIdx)) cursor.getLong(threadIdx) else 0L)
+                                put("address", if (addrIdx >= 0 && !cursor.isNull(addrIdx)) cursor.getString(addrIdx) ?: "Unknown" else "Unknown")
+                                put("body", if (bodyIdx >= 0 && !cursor.isNull(bodyIdx)) cursor.getString(bodyIdx) ?: "" else "")
+                                put("direction", if (isOutgoing) "outgoing" else "incoming")
+                                put("timestampMs", if (dateIdx >= 0 && !cursor.isNull(dateIdx)) cursor.getLong(dateIdx) else 0L)
+                                val sentMs = if (sentIdx >= 0 && !cursor.isNull(sentIdx)) cursor.getLong(sentIdx) else 0L
+                                if (sentMs > 0) put("dateSentMs", sentMs)
+                                put("isRead", readIdx >= 0 && !cursor.isNull(readIdx) && cursor.getInt(readIdx) == 1)
+                                put("isSeen", seenIdx >= 0 && !cursor.isNull(seenIdx) && cursor.getInt(seenIdx) == 1)
+                                if (subIdx >= 0 && !cursor.isNull(subIdx)) {
+                                    put("subId", cursor.getInt(subIdx))
                                 }
-                            )
-                        }
-                        messages.put(item)
+                                put(
+                                    "status",
+                                    when (type) {
+                                        Telephony.Sms.MESSAGE_TYPE_SENT -> "sent"
+                                        Telephony.Sms.MESSAGE_TYPE_FAILED -> "failed"
+                                        Telephony.Sms.MESSAGE_TYPE_QUEUED -> "queued"
+                                        else -> "received"
+                                    }
+                                )
+                            }
+                            messages.put(item)
+                            readCount += 1
+                        } while (readCount < limit && cursor.moveToNext())
                     }
                 }
 
@@ -170,6 +189,8 @@ class SmsReaderPlugin : Plugin() {
                     put("totalCount", total)
                     put("hasMore", offset + messages.length() < total)
                 })
+            } catch (e: SecurityException) {
+                call.reject("READ_SMS permission denied", "PERMISSION_DENIED", e)
             } catch (e: Exception) {
                 call.reject("Failed to read SMS provider", "PLATFORM_ERROR", e)
             }
