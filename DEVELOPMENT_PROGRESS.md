@@ -8,7 +8,8 @@
 ## Phase 12 Verified Highlights
 - **Final Secret, PII & `.gitignore` Audit:** Verified `local.properties`, `*.apk`, `*.jks`, `.env`, `oauth-config.json`, `google-services.json`, and `key.properties` are all gitignored; zero stray keys/keystores in repo; zero VM mirror URLs in `android/`; static secret scan clean (only synthetic test mock `'ya29.secret'` in `app-logger.service.spec.ts`).
 - **Portfolio Docs:** Rewrote `README.md` with accurate architecture, locked versions, all 8 native plugins, verified QA metrics, CI/CD links, and honest external-verification notes. Added `screenshots/README.md` with synthetic-data-only capture guidance.
-- **Git Status:** Local `main` branch initialized with no commits yet and no remote connected (ready for initial commit & private GitHub push once you connect a repo).
+- **Git Status:** Pushed to `https://github.com/Sabarish204/SmartSMSOrganizer` on `main` with automated GitHub Actions APK builds verified.
+- **v1.3 Post-Release Polish:** Wired `BackupPageComponent` directly to `BackupOrchestratorService`, `RestoreOrchestratorService`, and offline encrypted `.enc` export/import (removing the last Phase 2 UI preview stubs).
 
 ## Phase 11 Verified Highlights
 - **Debug APK Workflow (`.github/workflows/android-apk.yml`):** Push (`main`/`develop`), PR (`main`), and `workflow_dispatch`; least-privilege `contents: read`; Node 22 + JDK 21 + Gradle caching; runs lint, Vitest, Angular build, `cap sync`, Android JUnit & Lint, `assembleDebug`, `apksigner` + `aapt2` verification, uploads `SMS-Organizer-Debug-APK` (14-day retention) and `SMS-Organizer-Build-Reports`.

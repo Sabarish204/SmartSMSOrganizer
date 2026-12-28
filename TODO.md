@@ -10,7 +10,7 @@
 - [x] Finalized `DEVELOPMENT_PROGRESS.md` and `TODO.md`
 
 ## Post-Delivery Actions (User-Owned)
-- [ ] Connect a private GitHub repo, make the initial commit, and push `main` to trigger `android-apk.yml`
+- [x] Connect GitHub repo (`Sabarish204/SmartSMSOrganizer`), commit, and push `main` (`android-apk.yml` passing)
 - [ ] Generate personal PKCS12 release keystore and add the 4 GitHub Secrets for `android-release.yml` (see `BUILD_AND_TEST.md`)
 - [ ] Run the OnePlus 15R real-device sign-off matrix in `docs/TESTING.md`
 - [ ] Configure Google Cloud Android OAuth Client ID (with signing SHA-1) and verify live Google Drive backup & restore

@@ -58,6 +58,11 @@ export class BackupOrchestratorService {
     }
   }
 
+  async isConnected(): Promise<boolean> {
+    const res = await this.secureStorage.has({ key: SECURE_KEY_ACCESS_TOKEN });
+    return res.exists;
+  }
+
   async getConnectedAccountEmail(): Promise<string | null> {
     const res = await this.secureStorage.get({ key: SECURE_KEY_ACCOUNT_EMAIL });
     return res.value;
