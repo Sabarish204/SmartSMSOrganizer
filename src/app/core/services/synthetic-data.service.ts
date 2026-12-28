@@ -1,0 +1,332 @@
+import { Injectable, computed, signal } from '@angular/core';
+import { createSyntheticSeed } from '../../../testing/synthetic-sms.generator';
+import { CategoryId } from '../models/category.model';
+import {
+  BackupHistoryItem,
+  BlockedSenderItem,
+  ClassificationRuleItem,
+  ConversationItem,
+  DashboardSectionConfig,
+  ReminderItem,
+  ReminderType,
+  SmsMessageItem,
+  TransactionItem,
+} from '../models/sms.model';
+
+const DEFAULT_DASHBOARD_SECTIONS: DashboardSectionConfig[] = [
+  { id: 'kpis', label: 'Overview KPIs', visible: true },
+  { id: 'quickCategories', label: 'Quick Category Filters', visible: true },
+  { id: 'recentOtp', label: 'Recent OTPs', visible: true },
+  { id: 'reminders', label: 'Upcoming Reminders', visible: true },
+  { id: 'finance', label: 'Financial Activity', visible: true },
+  { id: 'recentChats', label: 'Recent Conversations', visible: true },
+];
+
+/**
+ * In-memory reactive store powered by synthetic data for Phase 2 UI.
+ * Phase 3 replaces the backing persistence with SQLite DAOs & repositories.
+ */
+@Injectable({ providedIn: 'root' })
+export class SyntheticDataService {
+  private readonly seed = createSyntheticSeed();
+
+  readonly conversations = signal<ConversationItem[]>(this.seed.conversations);
+  readonly messages = signal<SmsMessageItem[]>(this.seed.messages);
+  readonly transactions = signal<TransactionItem[]>(this.seed.transactions);
+  readonly reminders = signal<ReminderItem[]>(this.seed.reminders);
+  readonly blockedSenders = signal<BlockedSenderItem[]>(this.seed.blockedSenders);
+  readonly rules = signal<ClassificationRuleItem[]>(this.seed.rules);
+  readonly backupHistory = signal<BackupHistoryItem[]>(this.seed.backupHistory);
+  readonly searchHistory = signal<string[]>(['HDFC', 'IndiGo', 'Blue Tokai', 'OTP']);
+  readonly dashboardSections = signal<DashboardSectionConfig[]>(DEFAULT_DASHBOARD_SECTIONS);
+
+  // Local UI preferences (preview until Phase 3/7/9)
+  readonly otpAutoCleanupEnabled = signal(false);
+  readonly otpRetentionDays = signal<number>(7);
+  readonly hideSensitivePreviews = signal(true);
+  readonly biometricLockEnabled = signal(false);
+  readonly blockScreenshotsEnabled = signal(false);
+  readonly defaultSimSlot = signal<0 | 1>(0);
+  readonly isDriveConnectedPreview = signal(true);
+  readonly backupFrequency = signal<'manual' | 'daily' | 'weekly'>('daily');
+  readonly backupWifiOnly = signal(true);
+
+  readonly totalMessages = computed(() =>
+    this.conversations().reduce((sum, c) => sum + c.messageCount, 0)
+  );
+  readonly unreadMessages = computed(() =>
+    this.conversations()
+      .filter((c) => !c.isArchived && !c.isBlocked)
+      .reduce((sum, c) => sum + c.unreadCount, 0)
+  );
+  readonly importantCount = computed(
+    () => this.conversations().filter((c) => c.isImportant && !c.isBlocked).length
+  );
+  readonly otpMessages = computed(() =>
+    this.messages()
+      .filter((m) => Boolean(m.otpCode))
+      .sort((a, b) => b.timestampMs - a.timestampMs)
+  );
+  readonly upcomingReminders = computed(() =>
+    this.reminders()
+      .filter((r) => r.status !== 'completed')
+      .sort((a, b) => a.dueAtMs - b.dueAtMs)
+  );
+  readonly totalDebitMinor = computed(() =>
+    this.transactions()
+      .filter((t) => t.txType === 'debit')
+      .reduce((sum, t) => sum + t.amountMinor, 0)
+  );
+  readonly totalCreditMinor = computed(() =>
+    this.transactions()
+      .filter((t) => t.txType === 'credit' || t.txType === 'refund')
+      .reduce((sum, t) => sum + t.amountMinor, 0)
+  );
+
+  readonly categoryCounts = computed<Record<CategoryId, number>>(() => {
+    const counts: Record<CategoryId, number> = {
+      all: 0,
+      personal: 0,
+      banking: 0,
+      transactions: 0,
+      otp: 0,
+      bills: 0,
+      promotions: 0,
+      offers: 0,
+      travel: 0,
+      business: 0,
+      spam: 0,
+      unknown: 0,
+    };
+    for (const msg of this.messages()) {
+      counts.all += 1;
+      counts[msg.categoryId] += 1;
+    }
+    return counts;
+  });
+
+  getConversation(id: number): ConversationItem | undefined {
+    return this.conversations().find((c) => c.id === id);
+  }
+
+  getMessagesForConversation(conversationId: number): SmsMessageItem[] {
+    return this.messages()
+      .filter((m) => m.conversationId === conversationId)
+      .sort((a, b) => a.timestampMs - b.timestampMs);
+  }
+
+  getTransaction(id: number): TransactionItem | undefined {
+    return this.transactions().find((t) => t.id === id);
+  }
+
+  togglePin(conversationId: number): void {
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, isPinned: !c.isPinned } : c))
+    );
+  }
+
+  toggleArchive(conversationId: number): void {
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, isArchived: !c.isArchived } : c))
+    );
+  }
+
+  toggleRead(conversationId: number): void {
+    this.conversations.update((list) =>
+      list.map((c) =>
+        c.id === conversationId ? { ...c, unreadCount: c.unreadCount > 0 ? 0 : 1 } : c
+      )
+    );
+  }
+
+  markConversationRead(conversationId: number): void {
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, unreadCount: 0 } : c))
+    );
+    this.messages.update((list) =>
+      list.map((m) => (m.conversationId === conversationId ? { ...m, isRead: true } : m))
+    );
+  }
+
+  deleteConversation(conversationId: number): void {
+    this.conversations.update((list) => list.filter((c) => c.id !== conversationId));
+    this.messages.update((list) => list.filter((m) => m.conversationId !== conversationId));
+  }
+
+  toggleStarMessage(messageId: number): void {
+    this.messages.update((list) =>
+      list.map((m) => (m.id === messageId ? { ...m, isStarred: !m.isStarred } : m))
+    );
+  }
+
+  overrideMessageCategory(messageId: number, categoryId: CategoryId): void {
+    this.messages.update((list) =>
+      list.map((m) =>
+        m.id === messageId ? { ...m, categoryId, categorySource: 'manual' } : m
+      )
+    );
+  }
+
+  sendSyntheticReply(conversationId: number, body: string, simSlot: 0 | 1): void {
+    const trimmed = body.trim();
+    const conv = this.getConversation(conversationId);
+    if (!trimmed || !conv) return;
+    const now = Date.now();
+    const newMsg: SmsMessageItem = {
+      id: now,
+      conversationId,
+      address: conv.senderAddress,
+      body: trimmed,
+      direction: 'outgoing',
+      timestampMs: now,
+      isRead: true,
+      isStarred: false,
+      categoryId: conv.primaryCategoryId,
+      categorySource: 'rule',
+      simSlot,
+      simLabel: simSlot === 0 ? 'SIM 1' : 'SIM 2',
+      status: 'sent',
+    };
+    this.messages.update((list) => [...list, newMsg]);
+    this.conversations.update((list) =>
+      list.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              lastMessagePreview: trimmed,
+              lastMessageAt: now,
+              messageCount: c.messageCount + 1,
+              defaultSimSlot: simSlot,
+            }
+          : c
+      )
+    );
+  }
+
+  updateTransaction(
+    id: number,
+    patch: Pick<TransactionItem, 'merchant' | 'amountMinor' | 'categoryTag' | 'txType'>
+  ): void {
+    this.transactions.update((list) =>
+      list.map((t) =>
+        t.id === id ? { ...t, ...patch, isManualOverride: true, isAmbiguous: false } : t
+      )
+    );
+  }
+
+  addReminder(input: {
+    title: string;
+    description: string;
+    type: ReminderType;
+    dueAtMs: number;
+    recurrence?: 'daily' | 'weekly' | 'monthly' | 'yearly';
+    linkedMessageId?: number;
+    linkedSender?: string;
+  }): void {
+    const item: ReminderItem = {
+      id: `rem-${Date.now()}`,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      type: input.type,
+      dueAtMs: input.dueAtMs,
+      recurrence: input.recurrence,
+      status: 'pending',
+      linkedMessageId: input.linkedMessageId,
+      linkedSender: input.linkedSender,
+    };
+    this.reminders.update((list) => [item, ...list]);
+  }
+
+  toggleReminderComplete(id: string): void {
+    this.reminders.update((list) =>
+      list.map((r) =>
+        r.id === id
+          ? { ...r, status: r.status === 'completed' ? 'pending' : 'completed' }
+          : r
+      )
+    );
+  }
+
+  snoozeReminder(id: string, addMs: number): void {
+    this.reminders.update((list) =>
+      list.map((r) =>
+        r.id === id ? { ...r, dueAtMs: Math.max(Date.now(), r.dueAtMs) + addMs, status: 'snoozed' } : r
+      )
+    );
+  }
+
+  deleteReminder(id: string): void {
+    this.reminders.update((list) => list.filter((r) => r.id !== id));
+  }
+
+  blockSender(address: string, reason = 'Manually blocked'): void {
+    const clean = address.trim();
+    if (!clean) return;
+    const exists = this.blockedSenders().some(
+      (b) => b.address.toLowerCase() === clean.toLowerCase()
+    );
+    if (!exists) {
+      this.blockedSenders.update((list) => [
+        { id: Date.now(), address: clean, reason, blockedAtMs: Date.now() },
+        ...list,
+      ]);
+    }
+    this.conversations.update((list) =>
+      list.map((c) =>
+        c.senderAddress.toLowerCase() === clean.toLowerCase()
+          ? { ...c, isBlocked: true, primaryCategoryId: 'spam' }
+          : c
+      )
+    );
+  }
+
+  unblockSender(id: number): void {
+    const target = this.blockedSenders().find((b) => b.id === id);
+    this.blockedSenders.update((list) => list.filter((b) => b.id !== id));
+    if (target) {
+      this.conversations.update((list) =>
+        list.map((c) =>
+          c.senderAddress.toLowerCase() === target.address.toLowerCase()
+            ? { ...c, isBlocked: false }
+            : c
+        )
+      );
+    }
+  }
+
+  toggleRule(id: string): void {
+    this.rules.update((list) =>
+      list.map((r) => (r.id === id ? { ...r, isEnabled: !r.isEnabled } : r))
+    );
+  }
+
+  addSearchHistory(query: string): void {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    this.searchHistory.update((list) =>
+      [trimmed, ...list.filter((q) => q.toLowerCase() !== trimmed.toLowerCase())].slice(0, 8)
+    );
+  }
+
+  clearSearchHistory(): void {
+    this.searchHistory.set([]);
+  }
+
+  toggleDashboardSection(id: DashboardSectionConfig['id']): void {
+    this.dashboardSections.update((list) =>
+      list.map((s) => (s.id === id ? { ...s, visible: !s.visible } : s))
+    );
+  }
+
+  moveDashboardSection(id: DashboardSectionConfig['id'], direction: -1 | 1): void {
+    this.dashboardSections.update((list) => {
+      const idx = list.findIndex((s) => s.id === id);
+      const nextIdx = idx + direction;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return list;
+      const copy = [...list];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  }
+}

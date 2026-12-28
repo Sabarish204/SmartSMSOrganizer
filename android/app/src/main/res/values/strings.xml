@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SmartSMS Organizer</string>
+    <string name="title_activity_main">SmartSMS Organizer</string>
+    <string name="package_name">com.smartsms.organizer</string>
+    <string name="custom_url_scheme">com.smartsms.organizer</string>
+</resources>

@@ -1,0 +1,105 @@
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { NodeSqliteDriver } from '../../../testing/node-sqlite.driver';
+import { CategoryDao } from '../../data-access/dao/category.dao';
+import { DatabaseService } from '../../data-access/database/database.service';
+import { NOTIFICATION_PLUGIN, SMS_RECEIVER_PLUGIN } from '../native/native-plugins';
+import type {
+  NotificationPluginContract,
+  SmsReceiverPluginContract,
+} from '../native/plugins.types';
+import { SmsSyncService } from './sms-sync.service';
+
+describe('SmsSyncService', () => {
+  let db: DatabaseService;
+  let sync: SmsSyncService;
+  let categoryDao: CategoryDao;
+  let notifMock: NotificationPluginContract;
+  let receiverMock: SmsReceiverPluginContract;
+
+  beforeEach(async () => {
+    notifMock = {
+      checkPermission: vi.fn().mockResolvedValue({ granted: true }),
+      requestPermission: vi.fn().mockResolvedValue({ granted: true }),
+      ensureChannels: vi.fn().mockResolvedValue(undefined),
+      showSmsNotification: vi.fn().mockResolvedValue(undefined),
+      cancelNotification: vi.fn().mockResolvedValue(undefined),
+      scheduleReminder: vi.fn().mockResolvedValue({ scheduled: true }),
+      cancelReminder: vi.fn().mockResolvedValue(undefined),
+      openNotificationSettings: vi.fn().mockResolvedValue(undefined),
+    };
+    receiverMock = {
+      startListening: vi.fn().mockResolvedValue(undefined),
+      stopListening: vi.fn().mockResolvedValue(undefined),
+      drainPendingEvents: vi.fn().mockResolvedValue({ events: [] }),
+      addListener: vi.fn().mockResolvedValue({ remove: async () => undefined }),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: NOTIFICATION_PLUGIN, useValue: notifMock },
+        { provide: SMS_RECEIVER_PLUGIN, useValue: receiverMock },
+      ],
+    });
+    db = TestBed.inject(DatabaseService);
+    sync = TestBed.inject(SmsSyncService);
+    categoryDao = TestBed.inject(CategoryDao);
+    await db.initialize(new NodeSqliteDriver());
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  it('drains headless SMS buffer and skips duplicate messages', async () => {
+    vi.mocked(receiverMock.drainPendingEvents).mockResolvedValue({
+      events: [
+        {
+          address: 'VK-SBIOTP',
+          body: '619204 is your OTP for online payment. Valid for 5 minutes.',
+          timestampMs: 1_766_900_000_000,
+          isDefaultHandler: true,
+        },
+        {
+          address: 'VK-SBIOTP',
+          body: '619204 is your OTP for online payment. Valid for 5 minutes.',
+          timestampMs: 1_766_900_000_400,
+          isDefaultHandler: true,
+        },
+      ],
+    });
+
+    const res = await sync.drainHeadlessEvents();
+    expect(res.processed).toBe(2);
+    expect(res.inserted).toBe(1);
+    expect(res.duplicates).toBe(1);
+  });
+
+  it('respects category notification toggles when showing incoming SMS alerts', async () => {
+    await categoryDao.setNotificationsEnabled('promotions', false);
+
+    await sync.handleIncomingEvent(
+      {
+        address: 'BZ-PROMO',
+        body: 'New Year Clearance Sale is live! Shop now.',
+        timestampMs: 1_766_901_000_000,
+        isDefaultHandler: true,
+      },
+      true
+    );
+    expect(notifMock.showSmsNotification).not.toHaveBeenCalled();
+
+    await sync.handleIncomingEvent(
+      {
+        address: 'VK-SBIOTP',
+        body: '778899 is your OTP for login. Do not share.',
+        timestampMs: 1_766_901_100_000,
+        isDefaultHandler: true,
+      },
+      true
+    );
+    expect(notifMock.showSmsNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ categoryId: 'otp', otpCode: '778899' })
+    );
+  });
+});

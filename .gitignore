@@ -1,0 +1,70 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Angular / Web build
+dist/
+www/
+.angular/
+tmp/
+out-tsc/
+coverage/
+test-results/
+playwright-report/
+
+# IDE & Editor
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.iml
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.local
+secrets/
+google-services.json
+oauth-config.json
+src/environments/environment.local.ts
+
+# Android & Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/
+android/local.properties
+android/captures/
+android/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Signing Credentials & Keystores (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+key.properties
+keystore.properties
+
+# Logs & Temp
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+hs_err_pid*
+
+# Capacitor generated assets backup
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json

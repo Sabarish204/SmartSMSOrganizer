@@ -1,0 +1,310 @@
+package com.smartsms.organizer.nativeplugins
+
+import android.Manifest
+import android.content.ContentValues
+import android.net.Uri
+import android.provider.ContactsContract
+import android.provider.Telephony
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.PermissionState
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
+import com.smartsms.organizer.nativeplugins.core.SmsRoleHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+@CapacitorPlugin(
+    name = "SmsReader",
+    permissions = [
+        Permission(strings = [Manifest.permission.READ_SMS], alias = "readSms"),
+        Permission(strings = [Manifest.permission.READ_CONTACTS], alias = "readContacts")
+    ]
+)
+class SmsReaderPlugin : Plugin() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun handleOnDestroy() {
+        scope.cancel()
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    override fun checkPermissions(call: PluginCall) {
+        call.resolve(buildPermissionStatus())
+    }
+
+    @PluginMethod
+    override fun requestPermissions(call: PluginCall) {
+        requestAllPermissions(call, "permissionsCallback")
+    }
+
+    @PermissionCallback
+    private fun permissionsCallback(call: PluginCall) {
+        call.resolve(buildPermissionStatus())
+    }
+
+    private fun buildPermissionStatus(): JSObject = JSObject().apply {
+        put("readSms", getPermissionState("readSms").toString().lowercase())
+        put("readContacts", getPermissionState("readContacts").toString().lowercase())
+    }
+
+    @PluginMethod
+    fun getMessageCount(call: PluginCall) {
+        if (getPermissionState("readSms") != PermissionState.GRANTED) {
+            call.reject("READ_SMS permission is required", "PERMISSION_DENIED")
+            return
+        }
+        scope.launch {
+            try {
+                val count = queryTotalCount(null, null)
+                call.resolve(JSObject().apply { put("total", count) })
+            } catch (e: Exception) {
+                call.reject("Failed to count messages", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun getMessages(call: PluginCall) {
+        if (getPermissionState("readSms") != PermissionState.GRANTED) {
+            call.reject("READ_SMS permission is required", "PERMISSION_DENIED")
+            return
+        }
+        val limit = call.getInt("limit", 100)?.coerceIn(1, 500) ?: 100
+        val offset = call.getInt("offset", 0)?.coerceAtLeast(0) ?: 0
+        val sinceTs = call.getLong("sinceTimestampMs")
+        val threadId = call.getLong("threadId")
+
+        scope.launch {
+            try {
+                val selectionParts = mutableListOf<String>()
+                val selectionArgs = mutableListOf<String>()
+                if (sinceTs != null && sinceTs > 0) {
+                    selectionParts.add("${Telephony.Sms.DATE} > ?")
+                    selectionArgs.add(sinceTs.toString())
+                }
+                if (threadId != null && threadId > 0) {
+                    selectionParts.add("${Telephony.Sms.THREAD_ID} = ?")
+                    selectionArgs.add(threadId.toString())
+                }
+                val selection = selectionParts.joinToString(" AND ").ifEmpty { null }
+                val args = selectionArgs.toTypedArray().ifEmpty { null }
+
+                val total = queryTotalCount(selection, args)
+                val projection = arrayOf(
+                    Telephony.Sms._ID,
+                    Telephony.Sms.THREAD_ID,
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.DATE_SENT,
+                    Telephony.Sms.READ,
+                    Telephony.Sms.SEEN,
+                    Telephony.Sms.TYPE,
+                    Telephony.Sms.STATUS,
+                    Telephony.Sms.SUBSCRIPTION_ID
+                )
+
+                val messages = JSArray()
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    "${Telephony.Sms.DATE} DESC LIMIT $limit OFFSET $offset"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
+                    val threadIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
+                    val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+                    val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
+                    val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
+                    val sentIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE_SENT)
+                    val readIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.READ)
+                    val seenIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.SEEN)
+                    val typeIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+                    val subIdx = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+
+                    while (cursor.moveToNext()) {
+                        val type = cursor.getInt(typeIdx)
+                        val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
+                            type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
+                            type == Telephony.Sms.MESSAGE_TYPE_QUEUED
+                        val item = JSObject().apply {
+                            put("systemId", cursor.getLong(idIdx))
+                            put("threadId", cursor.getLong(threadIdx))
+                            put("address", cursor.getString(addrIdx) ?: "Unknown")
+                            put("body", cursor.getString(bodyIdx) ?: "")
+                            put("direction", if (isOutgoing) "outgoing" else "incoming")
+                            put("timestampMs", cursor.getLong(dateIdx))
+                            val sentMs = cursor.getLong(sentIdx)
+                            if (sentMs > 0) put("dateSentMs", sentMs)
+                            put("isRead", cursor.getInt(readIdx) == 1)
+                            put("isSeen", cursor.getInt(seenIdx) == 1)
+                            if (subIdx >= 0 && !cursor.isNull(subIdx)) {
+                                put("subId", cursor.getInt(subIdx))
+                            }
+                            put(
+                                "status",
+                                when (type) {
+                                    Telephony.Sms.MESSAGE_TYPE_SENT -> "sent"
+                                    Telephony.Sms.MESSAGE_TYPE_FAILED -> "failed"
+                                    Telephony.Sms.MESSAGE_TYPE_QUEUED -> "queued"
+                                    else -> "received"
+                                }
+                            )
+                        }
+                        messages.put(item)
+                    }
+                }
+
+                call.resolve(JSObject().apply {
+                    put("messages", messages)
+                    put("totalCount", total)
+                    put("hasMore", offset + messages.length() < total)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to read SMS provider", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun resolveContacts(call: PluginCall) {
+        if (getPermissionState("readContacts") != PermissionState.GRANTED) {
+            call.resolve(JSObject().apply { put("contacts", JSObject()) })
+            return
+        }
+        val numbers = call.getArray("phoneNumbers") ?: JSArray()
+        scope.launch {
+            val map = JSObject()
+            for (i in 0 until numbers.length()) {
+                val raw = numbers.optString(i).takeIf { it.isNotBlank() } ?: continue
+                try {
+                    val uri = Uri.withAppendedPath(
+                        ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                        Uri.encode(raw)
+                    )
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(
+                            ContactsContract.PhoneLookup.DISPLAY_NAME,
+                            ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI
+                        ),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val name = cursor.getString(0) ?: return@use
+                            val photo = cursor.getString(1)
+                            map.put(
+                                raw,
+                                JSObject().apply {
+                                    put("displayName", name)
+                                    if (!photo.isNullOrBlank()) put("photoUri", photo)
+                                }
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Ignore malformed alphanumeric sender headers during contact lookup.
+                }
+            }
+            call.resolve(JSObject().apply { put("contacts", map) })
+        }
+    }
+
+    @PluginMethod
+    fun markThreadRead(call: PluginCall) {
+        if (!SmsRoleHelper.isDefaultSmsApp(context)) {
+            call.reject("App must be Default SMS App to modify system SMS", "NOT_DEFAULT_SMS_APP")
+            return
+        }
+        val threadId = call.getLong("threadId")
+        val isRead = call.getBoolean("isRead", true) ?: true
+        if (threadId == null || threadId <= 0) {
+            call.reject("Valid threadId is required", "INVALID_ARGUMENT")
+            return
+        }
+        scope.launch {
+            try {
+                val values = ContentValues().apply {
+                    put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                    put(Telephony.Sms.SEEN, 1)
+                }
+                val updated = context.contentResolver.update(
+                    Telephony.Sms.CONTENT_URI,
+                    values,
+                    "${Telephony.Sms.THREAD_ID} = ?",
+                    arrayOf(threadId.toString())
+                )
+                call.resolve(JSObject().apply { put("updated", updated) })
+            } catch (e: Exception) {
+                call.reject("Failed to update thread read state", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun deleteThread(call: PluginCall) {
+        if (!SmsRoleHelper.isDefaultSmsApp(context)) {
+            call.reject("App must be Default SMS App to delete system SMS", "NOT_DEFAULT_SMS_APP")
+            return
+        }
+        val threadId = call.getLong("threadId") ?: return call.reject("threadId required", "INVALID_ARGUMENT")
+        scope.launch {
+            try {
+                val deleted = context.contentResolver.delete(
+                    Telephony.Sms.CONTENT_URI,
+                    "${Telephony.Sms.THREAD_ID} = ?",
+                    arrayOf(threadId.toString())
+                )
+                call.resolve(JSObject().apply { put("deleted", deleted) })
+            } catch (e: Exception) {
+                call.reject("Failed to delete thread", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun deleteMessage(call: PluginCall) {
+        if (!SmsRoleHelper.isDefaultSmsApp(context)) {
+            call.reject("App must be Default SMS App to delete system SMS", "NOT_DEFAULT_SMS_APP")
+            return
+        }
+        val systemId = call.getLong("systemId") ?: return call.reject("systemId required", "INVALID_ARGUMENT")
+        scope.launch {
+            try {
+                val deleted = context.contentResolver.delete(
+                    Telephony.Sms.CONTENT_URI,
+                    "${Telephony.Sms._ID} = ?",
+                    arrayOf(systemId.toString())
+                )
+                call.resolve(JSObject().apply { put("deleted", deleted > 0) })
+            } catch (e: Exception) {
+                call.reject("Failed to delete message", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    private fun queryTotalCount(selection: String?, args: Array<String>?): Int {
+        context.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID),
+            selection,
+            args,
+            null
+        )?.use { cursor ->
+            return cursor.count
+        }
+        return 0
+    }
+}

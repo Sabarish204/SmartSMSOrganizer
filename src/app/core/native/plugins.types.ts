@@ -1,0 +1,163 @@
+import type { PluginListenerHandle } from '@capacitor/core';
+
+export interface SystemSmsRecord {
+  systemId: number;
+  threadId: number;
+  address: string;
+  body: string;
+  direction: 'incoming' | 'outgoing';
+  timestampMs: number;
+  dateSentMs?: number;
+  isRead: boolean;
+  isSeen: boolean;
+  subId?: number;
+  status: 'received' | 'sent' | 'delivered' | 'failed' | 'queued';
+}
+
+export interface SmsReaderPluginContract {
+  checkPermissions(): Promise<{ readSms: string; readContacts: string }>;
+  requestPermissions(): Promise<{ readSms: string; readContacts: string }>;
+  getMessageCount(): Promise<{ total: number }>;
+  getMessages(options: {
+    limit: number;
+    offset?: number;
+    sinceTimestampMs?: number;
+    threadId?: number;
+  }): Promise<{ messages: SystemSmsRecord[]; hasMore: boolean; totalCount: number }>;
+  resolveContacts(options: {
+    phoneNumbers: string[];
+  }): Promise<{ contacts: Record<string, { displayName: string; photoUri?: string }> }>;
+  markThreadRead(options: { threadId: number; isRead: boolean }): Promise<{ updated: number }>;
+  deleteThread(options: { threadId: number }): Promise<{ deleted: number }>;
+  deleteMessage(options: { systemId: number }): Promise<{ deleted: boolean }>;
+}
+
+export interface IncomingSmsEvent {
+  systemId?: number;
+  threadId?: number;
+  address: string;
+  body: string;
+  timestampMs: number;
+  subId?: number;
+  isDefaultHandler: boolean;
+}
+
+export interface SmsReceiverPluginContract {
+  startListening(): Promise<void>;
+  stopListening(): Promise<void>;
+  drainPendingEvents(): Promise<{ events: IncomingSmsEvent[] }>;
+  addListener(
+    eventName: 'smsReceived',
+    listenerFunc: (event: IncomingSmsEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+export interface SimInfo {
+  subscriptionId: number;
+  simSlotIndex: number;
+  displayName: string;
+  carrierName: string;
+  isDefaultSms: boolean;
+}
+
+export interface SmsSendStatusEvent {
+  clientRequestId: string;
+  stage: 'sent' | 'delivered' | 'failed';
+  errorCode?: string;
+}
+
+export interface SmsSenderPluginContract {
+  getAvailableSims(): Promise<{ sims: SimInfo[] }>;
+  sendSms(options: {
+    clientRequestId: string;
+    address: string;
+    body: string;
+    subscriptionId?: number;
+  }): Promise<{ accepted: boolean; partsCount: number; systemId?: number; threadId?: number }>;
+  addListener(
+    eventName: 'smsSendStatus',
+    listenerFunc: (event: SmsSendStatusEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+export interface SmsRolePluginContract {
+  getRoleStatus(): Promise<{
+    isAvailable: boolean;
+    isDefaultSmsApp: boolean;
+    currentDefaultPackage?: string;
+  }>;
+  requestDefaultSmsRole(): Promise<{ granted: boolean }>;
+  openDefaultAppsSettings(): Promise<void>;
+}
+
+export interface RestoreSmsItem {
+  address: string;
+  body: string;
+  direction: 'incoming' | 'outgoing';
+  timestampMs: number;
+  dateSentMs?: number;
+  isRead: boolean;
+  subId?: number;
+}
+
+export interface SmsRestorePluginContract {
+  canRestoreToSystem(): Promise<{ allowed: boolean; reason?: string }>;
+  restoreBatch(options: {
+    messages: RestoreSmsItem[];
+    skipDuplicates: boolean;
+  }): Promise<{ inserted: number; skipped: number; failed: number }>;
+  getExistingSignatures(options: { sinceTimestampMs?: number }): Promise<{ count: number }>;
+}
+
+export interface ScheduleReminderOptions {
+  reminderId: string;
+  title: string;
+  body: string;
+  triggerAtMs: number;
+  channelId: 'reminders' | 'bills' | 'travel';
+  recurrence?: 'daily' | 'weekly' | 'monthly' | 'yearly';
+}
+
+export interface NotificationPluginContract {
+  checkPermission(): Promise<{ granted: boolean }>;
+  requestPermission(): Promise<{ granted: boolean }>;
+  ensureChannels(): Promise<void>;
+  showSmsNotification(options: {
+    notificationId: number;
+    conversationId: number;
+    sender: string;
+    preview: string;
+    categoryId: string;
+    otpCode?: string;
+  }): Promise<void>;
+  cancelNotification(options: { notificationId: number }): Promise<void>;
+  scheduleReminder(options: ScheduleReminderOptions): Promise<{ scheduled: boolean }>;
+  cancelReminder(options: { reminderId: string }): Promise<void>;
+  openNotificationSettings(): Promise<void>;
+}
+
+export interface SecureStoragePluginContract {
+  set(options: { key: string; value: string }): Promise<void>;
+  get(options: { key: string }): Promise<{ value: string | null }>;
+  remove(options: { key: string }): Promise<void>;
+  has(options: { key: string }): Promise<{ exists: boolean }>;
+  setScreenSecurity(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
+  isBiometricAvailable(): Promise<{ available: boolean; biometryType: 'strong' | 'none' }>;
+  authenticateBiometric(options: { title: string; subtitle?: string }): Promise<{ authenticated: boolean }>;
+}
+
+export interface DeviceInfoPluginContract {
+  getInfo(): Promise<{
+    manufacturer: string;
+    model: string;
+    androidVersion: string;
+    sdkInt: number;
+    appVersion: string;
+    appBuild: string;
+    isBatteryOptimizationIgnored: boolean;
+    hasDualSim: boolean;
+    supportsDynamicColor: boolean;
+  }>;
+  requestIgnoreBatteryOptimization(): Promise<{ opened: boolean }>;
+  getNetworkType(): Promise<{ connected: boolean; isWifi: boolean }>;
+}
