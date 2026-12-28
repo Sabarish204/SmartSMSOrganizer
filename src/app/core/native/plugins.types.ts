@@ -88,6 +88,7 @@ export interface SmsRolePluginContract {
   }>;
   requestDefaultSmsRole(): Promise<{ granted: boolean }>;
   openDefaultAppsSettings(): Promise<void>;
+  openAppSettings(): Promise<void>;
 }
 
 export interface RestoreSmsItem {

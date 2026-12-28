@@ -53,7 +53,12 @@ export class App implements OnInit, OnDestroy {
   private async initialize(): Promise<void> {
     try {
       await this.appLock.initialize();
-      if (Capacitor.isNativePlatform()) {
+    } catch {
+      this.logger.error('App', 'AppLock initialization failed', 'APPLOCK_INIT_ERROR');
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      try {
         this.appStateHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
           if (isActive) {
             this.appLock.onAppForegrounded();
@@ -61,21 +66,38 @@ export class App implements OnInit, OnDestroy {
             this.appLock.onAppBackgrounded();
           }
         });
+      } catch {
+        this.logger.error('App', 'AppState listener failed', 'APP_STATE_ERROR');
       }
-
-      const summary = await this.database.initialize();
-      if (this.database.status() === 'ready') {
-        await this.smsSync.startLiveListener();
-        await this.smsSync.initializeAndSyncOnLaunch();
-      }
-      this.logger.info('App', 'Initialized', {
-        theme: this.theme.resolvedTheme(),
-        dbStatus: this.database.status(),
-        schemaVersion: summary?.currentVersion ?? 0,
-        fts5: summary?.fts5Enabled ?? false,
-      });
-    } catch {
-      this.logger.error('App', 'Initialization failed', 'APP_INIT_ERROR');
     }
+
+    let summary = null;
+    try {
+      summary = await this.database.initialize();
+    } catch {
+      this.logger.error('App', 'Database initialization failed', 'DB_INIT_ERROR');
+    }
+
+    if (this.database.status() === 'ready') {
+      try {
+        await this.smsSync.startLiveListener();
+      } catch {
+        this.logger.error('App', 'Live SMS listener failed', 'SMS_LISTENER_ERROR');
+      }
+    }
+
+    // Always run permission check/prompt + sync on native Android, even if SQLite reported an error.
+    try {
+      await this.smsSync.initializeAndSyncOnLaunch();
+    } catch {
+      this.logger.error('App', 'Launch SMS sync failed', 'SMS_SYNC_LAUNCH_ERROR');
+    }
+
+    this.logger.info('App', 'Initialized', {
+      theme: this.theme.resolvedTheme(),
+      dbStatus: this.database.status(),
+      schemaVersion: summary?.currentVersion ?? 0,
+      fts5: summary?.fts5Enabled ?? false,
+    });
   }
 }

@@ -17,6 +17,7 @@ export class DatabaseService {
   readonly status = signal<DatabaseStatus>('uninitialized');
   readonly schemaVersion = signal(0);
   readonly fts5Enabled = signal(false);
+  readonly lastError = signal<string | null>(null);
 
   private driver: DatabaseDriver | null = null;
   private initPromise: Promise<MigrationSummary | null> | null = null;
@@ -43,6 +44,7 @@ export class DatabaseService {
   }
 
   private async openAndMigrate(): Promise<MigrationSummary> {
+    this.lastError.set(null);
     try {
       const driver = this.requireDriver();
       await driver.open();
@@ -54,17 +56,27 @@ export class DatabaseService {
       return summary;
     } catch (err) {
       this.status.set('error');
+      this.lastError.set(err instanceof Error ? err.message : String(err));
       this.initPromise = null;
       throw err;
     }
   }
 
   private async applyPragmas(driver: DatabaseDriver): Promise<void> {
-    await driver.execute('PRAGMA foreign_keys = ON;');
-    await driver.execute('PRAGMA journal_mode = WAL;');
-    await driver.execute('PRAGMA synchronous = NORMAL;');
-    await driver.execute('PRAGMA temp_store = MEMORY;');
-    await driver.execute('PRAGMA cache_size = -16000;');
+    const pragmas = [
+      'PRAGMA foreign_keys = ON;',
+      'PRAGMA journal_mode = WAL;',
+      'PRAGMA synchronous = NORMAL;',
+      'PRAGMA temp_store = MEMORY;',
+      'PRAGMA cache_size = -16000;',
+    ];
+    for (const stmt of pragmas) {
+      try {
+        await driver.execute(stmt);
+      } catch {
+        // Android CapacitorSQLite may reject journal_mode PRAGMA via execute(); continue safely.
+      }
+    }
   }
 
   requireDriver(): DatabaseDriver {

@@ -3,6 +3,7 @@ package com.smartsms.organizer.nativeplugins
 import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.provider.Telephony
@@ -33,19 +34,23 @@ class SmsRolePlugin : Plugin() {
             call.resolve(JSObject().apply { put("granted", true) })
             return
         }
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roleManager = context.getSystemService(RoleManager::class.java)
-            if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_SMS)) {
-                call.reject("Default SMS role is not available on this device", "PLATFORM_ERROR")
-                return
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = context.getSystemService(RoleManager::class.java)
+                if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                    call.reject("Default SMS role is not available on this device", "PLATFORM_ERROR")
+                    return
+                }
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS)
+            } else {
+                Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                    putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+                }
             }
-            roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS)
-        } else {
-            Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
-                putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
-            }
+            startActivityForResult(call, intent, "handleRoleResult")
+        } catch (e: Exception) {
+            call.reject("Unable to launch default SMS role prompt", "PLATFORM_ERROR", e)
         }
-        startActivityForResult(call, intent, "handleRoleResult")
     }
 
     @ActivityCallback
@@ -64,6 +69,20 @@ class SmsRolePlugin : Plugin() {
             call.resolve()
         } catch (e: Exception) {
             call.reject("Unable to open default apps settings", "PLATFORM_ERROR", e)
+        }
+    }
+
+    @PluginMethod
+    fun openAppSettings(call: PluginCall) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Unable to open app settings", "PLATFORM_ERROR", e)
         }
     }
 }

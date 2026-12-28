@@ -137,7 +137,19 @@ export class SmsSyncService {
       }
 
       if (!granted) {
-        this.lastError.set('SMS permission denied. Grant permission to organize existing messages.');
+        this.lastError.set(
+          'SMS permission not granted. On Android 15/16 sideloaded apps, tap App Info → ⋮ Allow restricted settings → Permissions → SMS, or set as Default SMS App.'
+        );
+        return { processed: 0, inserted: 0, duplicates: 0 };
+      }
+
+      if (this.db.status() !== 'ready') {
+        await this.db.initialize();
+      }
+      if (this.db.status() !== 'ready') {
+        this.lastError.set(
+          `Local database unavailable (${this.db.lastError() ?? 'unknown error'}).`
+        );
         return { processed: 0, inserted: 0, duplicates: 0 };
       }
 
@@ -145,8 +157,9 @@ export class SmsSyncService {
       await this.syncContactNames();
       await this.hydrateStoreFromDatabase();
       return result;
-    } catch {
-      this.lastError.set('Could not read SMS from device. Please retry after checking app permissions.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError.set(`Sync error: ${msg}`);
       this.logger.error('SmsSync', 'Permission or sync error', 'SMS_SYNC_ERROR');
       return { processed: 0, inserted: 0, duplicates: 0 };
     }
@@ -161,8 +174,34 @@ export class SmsSyncService {
         await this.requestPermissionsAndSync();
       }
       return res.granted;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError.set(`Default SMS prompt failed: ${msg}`);
       return false;
+    }
+  }
+
+  async openDefaultAppsSettings(): Promise<void> {
+    await this.smsRole.openDefaultAppsSettings();
+  }
+
+  async openAppSettings(): Promise<void> {
+    await this.smsRole.openAppSettings();
+  }
+
+  async refreshStatus(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      const perms = await this.reader.checkPermissions();
+      this.store.readSmsPermission.set(perms.readSms === 'granted' ? 'granted' : 'denied');
+    } catch {
+      // ignore
+    }
+    try {
+      const role = await this.smsRole.getRoleStatus();
+      this.store.isDefaultSmsApp.set(role.isDefaultSmsApp);
+    } catch {
+      // ignore
     }
   }
 

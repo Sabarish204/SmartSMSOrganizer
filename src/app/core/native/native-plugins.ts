@@ -46,6 +46,7 @@ export const SmsRoleNative = registerPlugin<SmsRolePluginContract>('SmsRole', {
     getRoleStatus: async () => ({ isAvailable: false, isDefaultSmsApp: false }),
     requestDefaultSmsRole: async () => ({ granted: false }),
     openDefaultAppsSettings: async () => undefined,
+    openAppSettings: async () => undefined,
   }),
 });
 
