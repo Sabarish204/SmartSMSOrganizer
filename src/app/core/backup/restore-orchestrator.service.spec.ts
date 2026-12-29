@@ -57,6 +57,8 @@ describe('RestoreOrchestratorService (Full End-to-End Round Trip)', () => {
       scheduleReminder: vi.fn().mockResolvedValue({ scheduled: true }),
       cancelReminder: vi.fn().mockResolvedValue(undefined),
       openNotificationSettings: vi.fn().mockResolvedValue(undefined),
+      consumePendingOpen: vi.fn().mockResolvedValue({}),
+      addListener: vi.fn().mockResolvedValue({ remove: async () => undefined }),
     };
 
     TestBed.configureTestingModule({

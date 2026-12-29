@@ -6,7 +6,7 @@ import {
   SMS_RECEIVER_PLUGIN,
   SMS_ROLE_PLUGIN,
 } from '../native/native-plugins';
-import type { IncomingSmsEvent } from '../native/plugins.types';
+import type { IncomingSmsEvent, NotificationOpenTarget } from '../native/plugins.types';
 import { CategoryId } from '../models/category.model';
 import {
   BlockedSenderItem,
@@ -29,6 +29,7 @@ import type {
   TransactionRow,
 } from '../../data-access/models/db-entities';
 import { SettingsRepository } from '../../data-access/repositories/settings.repository';
+import { normalizeAddress } from '../../data-access/utils/dedup.util';
 import { classifySms } from '../engines/classifier.engine';
 import { SmartOrganizationService } from '../engines/smart-organization.service';
 import { AppLoggerService } from './app-logger.service';
@@ -376,10 +377,22 @@ export class SmsSyncService {
       const cat = await this.categoryDao.findById(result.classification.categoryId);
       const allowed = cat ? cat.notifications_enabled === 1 : true;
       if (allowed) {
+        let localConvId = result.messageId;
+        if (this.db.status() === 'ready') {
+          try {
+            const rows = await this.db.query<{ conversation_id: number }>(
+              'SELECT conversation_id FROM sms_messages WHERE id = ?',
+              [result.messageId]
+            );
+            if (rows[0]?.conversation_id) localConvId = rows[0].conversation_id;
+          } catch {
+            // fallback to messageId
+          }
+        }
         const preview = event.body.length > 140 ? event.body.slice(0, 140) + '…' : event.body;
         await this.notifications.showSmsNotification({
           notificationId: result.messageId,
-          conversationId: event.threadId ?? result.messageId,
+          conversationId: localConvId,
           sender: event.address,
           preview,
           categoryId: result.classification.categoryId,
@@ -389,6 +402,92 @@ export class SmsSyncService {
     }
 
     return { messageId: result.messageId, duplicate: result.duplicate };
+  }
+
+  /**
+   * Resolves a tapped notification (which may carry Android's sender address,
+   * system thread_id, or local SQLite conversations.id) to our local conversation row ID.
+   */
+  async resolveNotificationConversationId(target: NotificationOpenTarget): Promise<number | null> {
+    if (this.db.status() === 'ready') {
+      try {
+        await this.drainHeadlessEvents();
+      } catch {
+        // Continue with lookup even if drain had nothing or failed.
+      }
+    }
+
+    let convId = await this.lookupConversationForTarget(target);
+    if (convId !== null) {
+      await this.hydrateStoreFromDatabase();
+      return convId;
+    }
+
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        await this.importSystemMessages(50, 50);
+        await this.hydrateStoreFromDatabase();
+        convId = await this.lookupConversationForTarget(target);
+      } catch {
+        // ignore fallback sync errors
+      }
+    }
+
+    return convId;
+  }
+
+  private async lookupConversationForTarget(
+    target: NotificationOpenTarget
+  ): Promise<number | null> {
+    const cleanSender = target.sender?.trim() ?? '';
+    const normSender = cleanSender ? normalizeAddress(cleanSender) : '';
+    const digitsOnly = cleanSender.replace(/\D/g, '');
+    const last10 = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : '';
+
+    if (this.db.status() === 'ready') {
+      if (normSender) {
+        const byNorm = await this.db.query<{ id: number }>(
+          'SELECT id FROM conversations WHERE sender_normalized = ? LIMIT 1',
+          [normSender]
+        );
+        if (byNorm[0]?.id) return byNorm[0].id;
+      }
+      if (last10) {
+        const byDigits = await this.db.query<{ id: number; sender_address: string }>(
+          'SELECT id, sender_address FROM conversations LIMIT 1000'
+        );
+        const match = byDigits.find((c) => {
+          const d = c.sender_address.replace(/\D/g, '');
+          return d.length >= 10 && d.slice(-10) === last10;
+        });
+        if (match) return match.id;
+      }
+      if (target.conversationId && target.conversationId > 0) {
+        const byId = await this.db.query<{ id: number }>(
+          'SELECT id FROM conversations WHERE id = ? OR system_thread_id = ? LIMIT 1',
+          [target.conversationId, target.conversationId]
+        );
+        if (byId[0]?.id) return byId[0].id;
+      }
+    }
+
+    const inMem = this.store.conversations();
+    if (normSender) {
+      const memMatch = inMem.find((c) => {
+        if (normalizeAddress(c.senderAddress) === normSender) return true;
+        if (last10) {
+          const d = c.senderAddress.replace(/\D/g, '');
+          return d.length >= 10 && d.slice(-10) === last10;
+        }
+        return false;
+      });
+      if (memMatch) return memMatch.id;
+    }
+    if (target.conversationId && target.conversationId > 0) {
+      const memById = inMem.find((c) => c.id === target.conversationId);
+      if (memById) return memById.id;
+    }
+    return null;
   }
 
   async hydrateStoreFromDatabase(): Promise<void> {

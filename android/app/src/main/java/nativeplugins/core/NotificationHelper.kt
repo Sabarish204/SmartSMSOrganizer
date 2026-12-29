@@ -32,6 +32,7 @@ object NotificationHelper {
     const val EXTRA_SYSTEM_SMS_ID = "extra_system_sms_id"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
+    const val EXTRA_SENDER_ADDRESS = "extra_sender_address"
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -83,8 +84,13 @@ object NotificationHelper {
         ensureChannels(context)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = "com.smartsms.organizer.OPEN_SMS_$notificationId"
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(EXTRA_SENDER_ADDRESS, sender)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
         }
         val contentPending = PendingIntent.getActivity(
             context,

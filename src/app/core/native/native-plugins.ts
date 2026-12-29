@@ -70,6 +70,8 @@ export const NotificationNative = registerPlugin<NotificationPluginContract>('No
     scheduleReminder: async () => ({ scheduled: false }),
     cancelReminder: async () => undefined,
     openNotificationSettings: async () => undefined,
+    consumePendingOpen: async () => ({}),
+    addListener: async () => ({ remove: async () => undefined }),
   }),
 });
 

@@ -131,6 +131,11 @@ export interface ScheduleReminderOptions {
   recurrence?: 'daily' | 'weekly' | 'monthly' | 'yearly';
 }
 
+export interface NotificationOpenTarget {
+  sender?: string;
+  conversationId?: number;
+}
+
 export interface NotificationPluginContract {
   checkPermission(): Promise<{ granted: boolean }>;
   requestPermission(): Promise<{ granted: boolean }>;
@@ -147,6 +152,11 @@ export interface NotificationPluginContract {
   scheduleReminder(options: ScheduleReminderOptions): Promise<{ scheduled: boolean }>;
   cancelReminder(options: { reminderId: string }): Promise<void>;
   openNotificationSettings(): Promise<void>;
+  consumePendingOpen(): Promise<{ target?: NotificationOpenTarget }>;
+  addListener(
+    eventName: 'notificationOpened',
+    listenerFunc: (target: NotificationOpenTarget) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 export interface SecureStoragePluginContract {

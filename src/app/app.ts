@@ -3,6 +3,8 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { Subscription, filter } from 'rxjs';
+import { NOTIFICATION_PLUGIN } from './core/native/native-plugins';
+import type { NotificationOpenTarget } from './core/native/plugins.types';
 import { AppLockService } from './core/security/app-lock.service';
 import { AppLoggerService } from './core/services/app-logger.service';
 import { SmsSyncService } from './core/services/sms-sync.service';
@@ -27,6 +29,7 @@ export class App implements OnInit, OnDestroy {
   private readonly theme = inject(ThemeService);
   private readonly database = inject(DatabaseService);
   readonly smsSync = inject(SmsSyncService);
+  private readonly notifications = inject(NOTIFICATION_PLUGIN);
   private readonly appLock = inject(AppLockService);
   private readonly logger = inject(AppLoggerService);
   readonly store = inject(SyntheticDataService);
@@ -34,6 +37,7 @@ export class App implements OnInit, OnDestroy {
   readonly title = 'SmartSMS Organizer';
   readonly hideBottomNav = signal(false);
   private appStateHandle: PluginListenerHandle | null = null;
+  private notifOpenHandle: PluginListenerHandle | null = null;
   private navSub: Subscription | null = null;
 
   ngOnInit(): void {
@@ -55,6 +59,20 @@ export class App implements OnInit, OnDestroy {
     this.navSub?.unsubscribe();
     void this.smsSync.stopLiveListener();
     void this.appStateHandle?.remove();
+    void this.notifOpenHandle?.remove();
+  }
+
+  private async handleNotificationOpen(target: NotificationOpenTarget): Promise<void> {
+    try {
+      const convId = await this.smsSync.resolveNotificationConversationId(target);
+      if (convId !== null) {
+        await this.router.navigate(['/conversations', convId]);
+      } else {
+        await this.router.navigate(['/messages']);
+      }
+    } catch {
+      this.logger.error('App', 'Notification route failed', 'NOTIF_ROUTE_ERROR');
+    }
   }
 
   private async initialize(): Promise<void> {
@@ -81,6 +99,17 @@ export class App implements OnInit, OnDestroy {
       } catch {
         this.logger.error('App', 'AppState listener failed', 'APP_STATE_ERROR');
       }
+
+      try {
+        this.notifOpenHandle = await this.notifications.addListener(
+          'notificationOpened',
+          (target) => {
+            void this.handleNotificationOpen(target);
+          }
+        );
+      } catch {
+        this.logger.error('App', 'Notification open listener failed', 'NOTIF_LISTENER_ERROR');
+      }
     }
 
     let summary = null;
@@ -103,6 +132,17 @@ export class App implements OnInit, OnDestroy {
       await this.smsSync.initializeAndSyncOnLaunch();
     } catch {
       this.logger.error('App', 'Launch SMS sync failed', 'SMS_SYNC_LAUNCH_ERROR');
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const pending = await this.notifications.consumePendingOpen();
+        if (pending?.target) {
+          await this.handleNotificationOpen(pending.target);
+        }
+      } catch {
+        this.logger.error('App', 'Pending notification check failed', 'NOTIF_PENDING_ERROR');
+      }
     }
 
     this.logger.info('App', 'Initialized', {

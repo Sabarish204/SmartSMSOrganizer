@@ -23,6 +23,50 @@ import com.smartsms.organizer.nativeplugins.core.ReminderWorker
 )
 class NotificationPlugin : Plugin() {
 
+    companion object {
+        @Volatile
+        private var activeInstance: NotificationPlugin? = null
+
+        @Volatile
+        private var pendingOpenTarget: JSObject? = null
+
+        @JvmStatic
+        fun dispatchNotificationOpen(sender: String?, conversationId: Int) {
+            val cleanSender = sender?.trim().orEmpty()
+            if (cleanSender.isEmpty() && conversationId <= 0) return
+
+            val payload = JSObject().apply {
+                if (cleanSender.isNotEmpty()) put("sender", cleanSender)
+                if (conversationId > 0) put("conversationId", conversationId)
+            }
+            val instance = activeInstance
+            if (instance != null && instance.hasListeners("notificationOpened")) {
+                instance.notifyListeners("notificationOpened", payload)
+            } else {
+                pendingOpenTarget = payload
+            }
+        }
+    }
+
+    override fun load() {
+        super.load()
+        activeInstance = this
+    }
+
+    override fun handleOnDestroy() {
+        if (activeInstance === this) activeInstance = null
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    fun consumePendingOpen(call: PluginCall) {
+        val target = pendingOpenTarget
+        pendingOpenTarget = null
+        call.resolve(JSObject().apply {
+            if (target != null) put("target", target)
+        })
+    }
+
     @PluginMethod
     fun checkPermission(call: PluginCall) {
         call.resolve(JSObject().apply {

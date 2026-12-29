@@ -27,6 +27,8 @@ describe('SmsSyncService', () => {
       scheduleReminder: vi.fn().mockResolvedValue({ scheduled: true }),
       cancelReminder: vi.fn().mockResolvedValue(undefined),
       openNotificationSettings: vi.fn().mockResolvedValue(undefined),
+      consumePendingOpen: vi.fn().mockResolvedValue({}),
+      addListener: vi.fn().mockResolvedValue({ remove: async () => undefined }),
     };
     receiverMock = {
       startListening: vi.fn().mockResolvedValue(undefined),
@@ -101,5 +103,25 @@ describe('SmsSyncService', () => {
     expect(notifMock.showSmsNotification).toHaveBeenCalledWith(
       expect.objectContaining({ categoryId: 'otp', otpCode: '778899' })
     );
+  });
+
+  it('resolves notification tap target to local conversation ID using normalized sender', async () => {
+    await sync.handleIncomingEvent(
+      {
+        address: '+91 98000 00123',
+        body: 'Hello from a saved friend',
+        timestampMs: 1_766_902_000_000,
+        threadId: 99999,
+        isDefaultHandler: false,
+      },
+      false
+    );
+
+    const resolvedId = await sync.resolveNotificationConversationId({
+      sender: '9800000123',
+      conversationId: 88888, // mismatched system/hash id
+    });
+    expect(resolvedId).not.toBeNull();
+    expect(resolvedId).toBeGreaterThan(0);
   });
 });
