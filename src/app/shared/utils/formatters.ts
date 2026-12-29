@@ -68,6 +68,20 @@ export function formatFullDateTime(timestampMs: number): string {
   return `${datePart}, ${timePart}`;
 }
 
+export function formatDayGroupLabel(timestampMs: number, nowMs = Date.now()): string {
+  const target = new Date(timestampMs);
+  const now = new Date(nowMs);
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfDay(now) - startOfDay(target)) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return target.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

@@ -445,7 +445,7 @@ function isValidRecipientInput(raw: string): boolean {
     .to-input, .picker-search input, .msg-input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--text-primary); font-size: 16px; outline: none; }
     .to-input { min-width: 140px; min-height: 36px; }
     .to-input::placeholder, .msg-input::placeholder { color: var(--text-secondary); }
-    .compose-canvas { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+    .compose-canvas { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior-y: contain; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
     .suggestions-list, .media-card { border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--divider); overflow: hidden; }
     .suggestion-row, .picker-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 14px; border: none; border-bottom: 1px solid var(--divider); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
     .suggestion-row:last-child, .picker-row:last-child { border-bottom: none; }
@@ -463,7 +463,8 @@ function isValidRecipientInput(raw: string): boolean {
     .media-note { line-height: 1.35; }
     .media-actions, .sched-actions { display: flex; justify-content: flex-end; gap: 10px; }
     .mms-btn, .solid-btn, .done-btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 9999px; border: none; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
-    .done-btn:disabled, .send-circle:disabled { opacity: 0.35; }
+    .done-btn:disabled { background: rgba(116,133,199,.25); color: rgba(255,255,255,.6); }
+    .send-circle:disabled { opacity: 0.35; }
     .snippets-wrap { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
     .snippets-row { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
     .snippets-row::-webkit-scrollbar { display: none; }
@@ -475,17 +476,17 @@ function isValidRecipientInput(raw: string): boolean {
     .dock-bar { display: flex; align-items: flex-end; gap: 4px; }
     .msg-input { min-height: 42px; max-height: 120px; padding: 10px 8px; line-height: 1.35; resize: none; }
     .send-circle { width: 42px; height: 42px; border-radius: 50%; border: none; background: var(--accent); color: #fff; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
-    .sheet-overlay { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.58); display: flex; flex-direction: column; justify-content: flex-end; }
+    .sheet-overlay { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.58); display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
     .sheet-overlay.full { justify-content: stretch; }
     .attach-sheet { background: #1c1d22; border-radius: 20px 20px 0 0; padding: 10px 18px calc(var(--safe-bottom) + 18px); display: flex; flex-direction: column; gap: 4px; }
     .sheet-handle { width: 36px; height: 4px; border-radius: 9999px; background: rgba(255,255,255,.28); align-self: center; margin-bottom: 12px; }
     .attach-item { display: flex; align-items: center; gap: 18px; width: 100%; min-height: 52px; border: none; background: transparent; color: var(--text-primary); font-size: 17px; text-align: left; cursor: pointer; padding: 0 4px; }
     .attach-ic, .srch-ic { color: var(--accent); flex-shrink: 0; }
     .srch-ic { color: var(--text-secondary); }
-    .contact-sheet { flex: 1; display: flex; flex-direction: column; background: var(--bg-app); padding-top: var(--safe-top); }
-    .picker-search { display: flex; align-items: center; gap: 10px; margin: 10px 14px; padding: 0 14px; min-height: 44px; border-radius: 9999px; background: var(--bg-surface); border: 1px solid var(--divider); }
+    .contact-sheet { flex: 1; height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg-app); padding-top: var(--safe-top); }
+    .picker-search { flex-shrink: 0; display: flex; align-items: center; gap: 10px; margin: 10px 14px; padding: 0 14px; min-height: 44px; border-radius: 9999px; background: var(--bg-surface); border: 1px solid var(--divider); }
     .picker-search input { font-size: 15px; }
-    .picker-list { flex: 1; overflow-y: auto; padding-bottom: var(--safe-bottom); }
+    .picker-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior-y: contain; padding-bottom: calc(var(--safe-bottom) + 20px); }
     .check-circle { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--text-secondary); display: grid; place-items: center; flex-shrink: 0; }
     .check-circle.checked { background: var(--accent); border-color: var(--accent); color: #fff; }
     .picker-empty, .perm-box { padding: 36px 24px; text-align: center; color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 14px; }
@@ -579,7 +580,31 @@ export class ComposePageComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    this.restoreDraft();
+    const navState = (this.router.getCurrentNavigation()?.extras.state ??
+      (typeof history !== 'undefined' ? history.state : null)) as {
+      forwardText?: unknown;
+    } | null;
+    const forwarded =
+      typeof navState?.forwardText === 'string' ? navState.forwardText.trim() : '';
+
+    if (forwarded) {
+      this.recipients.set([]);
+      this.messageBody.set(forwarded);
+      this.attachment.set(null);
+      this.scheduledAtMs.set(null);
+      this.saveDraft();
+      this.toast.show('Select recipient(s) to forward message', 'info');
+      try {
+        const nextState = { ...(typeof history !== 'undefined' ? history.state : {}) };
+        delete nextState.forwardText;
+        history.replaceState(nextState, '');
+      } catch {
+        // ignore history API restriction
+      }
+    } else {
+      this.restoreDraft();
+    }
+
     void this.loadSims();
     void this.loadContacts(false);
   }

@@ -1,31 +1,69 @@
-import { Component, OnInit, computed, inject, input, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnInit,
+  ViewChild,
+  computed,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Clipboard } from '@capacitor/clipboard';
 import { Capacitor } from '@capacitor/core';
 import {
+  LucideArchive,
   LucideArrowLeft,
   LucideBan,
   LucideBell,
+  LucideCheck,
+  LucideCheckCheck,
   LucideCopy,
+  LucideEllipsisVertical,
+  LucideFolderInput,
+  LucideForward,
   LucideInfo,
   LucidePin,
   LucideSend,
+  LucideSquareCheck,
   LucideStar,
   LucideTrash,
+  LucideUserPlus,
+  LucideVolume2,
+  LucideVolumeX,
   LucideX,
 } from '@lucide/angular';
 import { CategoryId, MESSAGE_CATEGORIES } from '../../core/models/category.model';
 import { SmsMessageItem } from '../../core/models/sms.model';
-import { SMS_READER_PLUGIN } from '../../core/native/native-plugins';
+import { SMS_READER_PLUGIN, SMS_SENDER_PLUGIN } from '../../core/native/native-plugins';
+import type { DeviceContactItem, SimInfo } from '../../core/native/plugins.types';
 import { HapticsService } from '../../core/services/haptics.service';
+import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
 import { ConversationDao } from '../../data-access/dao/conversation.dao';
 import { SmsMessageDao } from '../../data-access/dao/sms-message.dao';
 import { DatabaseService } from '../../data-access/database/database.service';
 import { CategoryBadgeComponent } from '../../shared/components/category-badge/category-badge.component';
-import { formatDateHeader, formatFullDateTime, formatShortTime } from '../../shared/utils/formatters';
+import {
+  formatDateHeader,
+  formatDayGroupLabel,
+  formatShortTime,
+} from '../../shared/utils/formatters';
+
+interface MessageDateGroup {
+  dateKey: string;
+  label: string;
+  messages: SmsMessageItem[];
+}
+
+const QUICK_REPLIES = [
+  'Please call me later',
+  'In a meeting, will call back',
+  'On my way',
+  'Got it, thanks!',
+];
 
 @Component({
   selector: 'app-conversation-page',
@@ -43,126 +81,249 @@ import { formatDateHeader, formatFullDateTime, formatShortTime } from '../../sha
     LucideSend,
     LucideTrash,
     LucideX,
+    LucideForward,
+    LucideSquareCheck,
+    LucideEllipsisVertical,
+    LucideArchive,
+    LucideVolumeX,
+    LucideVolume2,
+    LucideFolderInput,
+    LucideUserPlus,
+    LucideCheck,
+    LucideCheckCheck,
     CategoryBadgeComponent,
   ],
   template: `
     <div class="thread-shell">
-      <header class="thread-header">
-        <a class="icon-btn" routerLink="/messages" aria-label="Back to messages">
-          <svg lucideArrowLeft [size]="19"></svg>
-        </a>
-        @if (conversation(); as conv) {
-          <div class="avatar-circle small" [style.background]="conv.avatarColor">{{ conv.initials }}</div>
-          <div class="hdr-meta">
-            <h1 class="hdr-title">{{ conv.displayName }}</h1>
-            <span class="hdr-sub">{{ conv.senderAddress }}</span>
+      @if (isSelecting()) {
+        <header class="thread-header sel-bar" aria-label="Selected message actions">
+          <button type="button" class="hdr-btn" aria-label="Cancel selection" (click)="clearSelection()">
+            <svg lucideX [size]="21"></svg>
+          </button>
+          <span class="sel-count">{{ selectedIds().size }}</span>
+          <div class="sel-actions">
+            <button type="button" class="hdr-btn" aria-label="Select all messages" (click)="toggleSelectAll()">
+              <svg lucideSquareCheck [size]="20" [class.accent-ic]="allSelected()"></svg>
+            </button>
+            <button type="button" class="hdr-btn" aria-label="Delete selected messages" (click)="deleteSelected()">
+              <svg lucideTrash [size]="20"></svg>
+            </button>
+            <button type="button" class="hdr-btn" aria-label="Copy selected messages" (click)="copySelected()">
+              <svg lucideCopy [size]="20"></svg>
+            </button>
+            <button type="button" class="hdr-btn" aria-label="Forward selected messages" (click)="forwardSelected()">
+              <svg lucideForward [size]="20"></svg>
+            </button>
+            <button type="button" class="hdr-btn" aria-label="Star selected messages" (click)="starSelected()">
+              <svg lucideStar [size]="20" [class.starred]="selectedAllStarred()"></svg>
+            </button>
+            @if (selectedIds().size === 1) {
+              <button type="button" class="hdr-btn" aria-label="Message details" (click)="openDetailsForSelected()">
+                <svg lucideInfo [size]="20"></svg>
+              </button>
+            }
           </div>
-          <button type="button" class="icon-btn" aria-label="Toggle pin" (click)="store.togglePin(conv.id)">
-            <svg lucidePin [size]="17" [class.accent-icon]="conv.isPinned"></svg>
-          </button>
-          <button type="button" class="icon-btn" aria-label="Block sender" (click)="blockSender(conv.senderAddress)">
-            <svg lucideBan [size]="17"></svg>
-          </button>
-        } @else {
-          <h1 class="hdr-title">Conversation not found</h1>
-        }
-      </header>
+        </header>
+      } @else {
+        <header class="thread-header">
+          <a class="hdr-btn" routerLink="/messages" aria-label="Back to messages">
+            <svg lucideArrowLeft [size]="21"></svg>
+          </a>
+          @if (conversation(); as conv) {
+            <div class="avatar-sm" [style.background]="conv.avatarColor">{{ conv.initials }}</div>
+            <div class="hdr-meta">
+              <h1 class="hdr-title">{{ conv.displayName }}</h1>
+              <span class="hdr-sub">{{ conv.senderAddress }}</span>
+            </div>
+            <button
+              type="button"
+              class="hdr-btn"
+              aria-label="Conversation options"
+              (click)="menuOpen.set(!menuOpen())"
+            >
+              <svg lucideEllipsisVertical [size]="21"></svg>
+            </button>
+          } @else {
+            <h1 class="hdr-title">Conversation not found</h1>
+          }
+        </header>
+      }
 
-      <div class="messages-scroll">
-        @for (msg of threadMessages(); track msg.id) {
-          <div class="bubble-wrap" [class.outgoing]="msg.direction === 'outgoing'">
-            <article
-              class="bubble"
+      @if (menuOpen() && conversation(); as conv) {
+        <div class="menu-backdrop" (click)="menuOpen.set(false)" role="presentation"></div>
+        <div class="overflow-menu" role="menu">
+          <button type="button" class="menu-item" (click)="openMoveCategory()">
+            <svg lucideFolderInput [size]="18" class="m-ic"></svg>
+            <span>Move to</span>
+          </button>
+          <button type="button" class="menu-item" (click)="togglePinChat(conv.id)">
+            <svg lucidePin [size]="18" class="m-ic"></svg>
+            <span>{{ conv.isPinned ? 'Unpin chat' : 'Pin chat' }}</span>
+          </button>
+          <button type="button" class="menu-item" (click)="toggleMuteChat(conv.id)">
+            @if (conv.isMuted) {
+              <svg lucideVolume2 [size]="18" class="m-ic"></svg>
+              <span>Unmute Sender</span>
+            } @else {
+              <svg lucideVolumeX [size]="18" class="m-ic"></svg>
+              <span>Mute Sender</span>
+            }
+          </button>
+          <button type="button" class="menu-item" (click)="deleteChat(conv.id)">
+            <svg lucideTrash [size]="18" class="m-ic"></svg>
+            <span>Delete Chat</span>
+          </button>
+          <button type="button" class="menu-item" (click)="toggleQuickReplies()">
+            <svg lucideCheckCheck [size]="18" class="m-ic"></svg>
+            <span>{{ showQuickReplies() ? 'Hide Quick Replies' : 'Quick Replies' }}</span>
+          </button>
+          <button type="button" class="menu-item" (click)="openAttachContact()">
+            <svg lucideUserPlus [size]="18" class="m-ic"></svg>
+            <span>Attach Contact</span>
+          </button>
+          <button type="button" class="menu-item" (click)="selectAllFromMenu()">
+            <svg lucideSquareCheck [size]="18" class="m-ic"></svg>
+            <span>Select All</span>
+          </button>
+          <button type="button" class="menu-item" (click)="blockSender(conv.senderAddress)">
+            <svg lucideBan [size]="18" class="m-ic"></svg>
+            <span>Block Sender</span>
+          </button>
+          <button type="button" class="menu-item" (click)="toggleArchiveChat(conv.id)">
+            <svg lucideArchive [size]="18" class="m-ic"></svg>
+            <span>{{ conv.isArchived ? 'Unarchive' : 'Archive' }}</span>
+          </button>
+        </div>
+      }
+
+      <div #messagesScroll class="messages-scroll">
+        @for (group of groupedMessages(); track group.dateKey) {
+          <div class="date-pill" role="separator">{{ group.label }}</div>
+          @for (msg of group.messages; track msg.id) {
+            <div
+              class="msg-row"
               [class.outgoing]="msg.direction === 'outgoing'"
+              [class.selected]="selectedIds().has(msg.id)"
+              (click)="onBubbleTap(msg)"
+              (keydown.enter)="onBubbleTap(msg)"
               (pointerdown)="startLongPress(msg)"
               (pointerup)="cancelLongPress()"
               (pointercancel)="cancelLongPress()"
               (pointermove)="cancelLongPress()"
               (contextmenu)="onContextMenu($event, msg)"
+              role="presentation"
             >
-              <p class="msg-text">{{ msg.body }}</p>
+              <article class="bubble" [class.outgoing]="msg.direction === 'outgoing'">
+                <p class="msg-text">{{ msg.body }}</p>
 
-              @if (msg.otpCode) {
-                <button type="button" class="inline-action" (click)="copyText(msg.otpCode, 'OTP copied')">
-                  <svg lucideCopy [size]="14"></svg>
-                  Copy OTP {{ msg.otpCode }}
-                </button>
-              }
-              @if (msg.transactionId) {
-                <a class="inline-action" [routerLink]="['/transactions', msg.transactionId]">
-                  <svg lucideInfo [size]="14"></svg>
-                  View transaction details
-                </a>
-              }
+                @if (!isSelecting() && msg.otpCode) {
+                  <button
+                    type="button"
+                    class="inline-action"
+                    (click)="$event.stopPropagation(); copyText(msg.otpCode, 'OTP copied')"
+                  >
+                    <svg lucideCopy [size]="13"></svg>
+                    Copy OTP {{ msg.otpCode }}
+                  </button>
+                }
+                @if (!isSelecting() && msg.transactionId) {
+                  <a
+                    class="inline-action"
+                    [routerLink]="['/transactions', msg.transactionId]"
+                    (click)="$event.stopPropagation()"
+                  >
+                    <svg lucideInfo [size]="13"></svg>
+                    View transaction details
+                  </a>
+                }
 
-              <div class="bubble-meta">
-                <span>{{ fullDateTime(msg.timestampMs) }}</span>
-                @if (msg.simLabel) {
-                  <span>· {{ msg.simLabel }}</span>
-                }
-                @if (msg.direction === 'outgoing') {
-                  <span>· {{ msg.status }}</span>
-                }
-              </div>
-              <div class="bubble-actions">
-                <button type="button" class="mini-act" aria-label="Star message" (click)="store.toggleStarMessage(msg.id)">
-                  <svg lucideStar [size]="14" [class.starred]="msg.isStarred"></svg>
-                </button>
-                <button type="button" class="mini-act" aria-label="Create reminder" (click)="quickReminder(msg)">
-                  <svg lucideBell [size]="14"></svg>
-                </button>
-                <button type="button" class="mini-act" aria-label="Message options" (click)="selectedMessage.set(msg)">
-                  <svg lucideInfo [size]="14"></svg>
-                </button>
-                <button type="button" class="mini-act danger-act" aria-label="Delete message" (click)="deleteSingleMessage(msg)">
-                  <svg lucideTrash [size]="14"></svg>
-                </button>
-              </div>
-            </article>
-          </div>
+                <div class="bubble-meta">
+                  @if (msg.isStarred) {
+                    <svg lucideStar [size]="11" class="starred"></svg>
+                  }
+                  <span>{{ time(msg.timestampMs) }}</span>
+                  @if (msg.direction === 'outgoing') {
+                    <svg lucideCheck [size]="12" class="sent-tick"></svg>
+                  }
+                </div>
+              </article>
+
+              @if (isSelecting()) {
+                <span class="sel-check" [class.checked]="selectedIds().has(msg.id)" aria-hidden="true">
+                  @if (selectedIds().has(msg.id)) {
+                    <svg lucideCheck [size]="13" [strokeWidth]="2.8"></svg>
+                  }
+                </span>
+              }
+            </div>
+          }
         }
       </div>
 
       @if (conversation(); as conv) {
-        <footer class="composer">
-          <button
-            type="button"
-            class="sim-toggle"
-            (click)="selectedSim.set(selectedSim() === 0 ? 1 : 0)"
-            aria-label="Switch outgoing SIM"
-          >
-            SIM {{ selectedSim() + 1 }}
-          </button>
-          <input
-            type="text"
-            placeholder="Type a message..."
-            [ngModel]="draft()"
-            (ngModelChange)="draft.set($event)"
-            (keydown.enter)="send(conv.id)"
-          />
-          <button type="button" class="send-btn" [disabled]="!draft().trim()" aria-label="Send message" (click)="send(conv.id)">
-            <svg lucideSend [size]="18"></svg>
-          </button>
+        <footer class="composer-dock">
+          @if (showQuickReplies() && !isSelecting()) {
+            <div class="quick-row" aria-label="Quick replies">
+              @for (reply of quickReplies; track reply) {
+                <button type="button" class="qr-pill" (click)="useQuickReply(reply)">
+                  {{ reply }}
+                </button>
+              }
+            </div>
+          }
+          <div class="composer">
+            <button
+              type="button"
+              class="sim-toggle"
+              (click)="cycleSim()"
+              aria-label="Switch outgoing SIM"
+            >
+              SIM {{ selectedSim() + 1 }}
+            </button>
+            <input
+              type="text"
+              placeholder="Message..."
+              aria-label="Reply message"
+              [ngModel]="draft()"
+              (ngModelChange)="draft.set($event)"
+              (keydown.enter)="send(conv.id, conv.senderAddress)"
+            />
+            <button
+              type="button"
+              class="send-btn"
+              [disabled]="!draft().trim() || isSending()"
+              aria-label="Send message"
+              (click)="send(conv.id, conv.senderAddress)"
+            >
+              <svg lucideSend [size]="18"></svg>
+            </button>
+          </div>
         </footer>
       }
 
-      @if (selectedMessage(); as msg) {
-        <div class="sheet-backdrop" (click)="selectedMessage.set(null)" role="presentation">
-          <div class="sheet-panel" (click)="$event.stopPropagation()" (keydown.escape)="selectedMessage.set(null)" role="dialog" aria-label="Message options">
+      @if (detailsMessage(); as msg) {
+        <div class="sheet-backdrop" (click)="detailsMessage.set(null)" role="presentation">
+          <div
+            class="sheet-panel"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="detailsMessage.set(null)"
+            role="dialog"
+            aria-label="Message options"
+          >
             <div class="sheet-header">
-              <h2>Message Options</h2>
-              <button type="button" class="icon-btn" aria-label="Close" (click)="selectedMessage.set(null)">
+              <h2>Message Details</h2>
+              <button type="button" class="hdr-btn" aria-label="Close" (click)="detailsMessage.set(null)">
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
             <dl class="meta-grid">
               <dt>Sender</dt><dd>{{ msg.address }}</dd>
-              <dt>Received</dt><dd>{{ date(msg.timestampMs) }} · {{ time(msg.timestampMs) }}</dd>
+              <dt>Date &amp; Time</dt><dd>{{ date(msg.timestampMs) }} · {{ time(msg.timestampMs) }}</dd>
               <dt>SIM Slot</dt><dd>{{ msg.simLabel ?? 'Unknown' }}</dd>
               <dt>Category</dt><dd><app-category-badge [category]="msg.categoryId" /></dd>
             </dl>
             <div class="field">
-              <label for="cat-override">Reclassify message (manual override)</label>
+              <label for="cat-override">Reclassify message</label>
               <select
                 id="cat-override"
                 [ngModel]="msg.categoryId"
@@ -176,16 +337,94 @@ import { formatDateHeader, formatFullDateTime, formatShortTime } from '../../sha
             <div class="sheet-btn-stack">
               <button type="button" class="btn-secondary full-btn" (click)="copyText(msg.body, 'Message copied')">
                 <svg lucideCopy [size]="15"></svg>
-                Copy full message
+                Copy
               </button>
-              <button type="button" class="btn-secondary full-btn" (click)="store.toggleStarMessage(msg.id)">
+              <button type="button" class="btn-secondary full-btn" (click)="forwardText(msg.body)">
+                <svg lucideForward [size]="15"></svg>
+                Forward
+              </button>
+              <button type="button" class="btn-secondary full-btn" (click)="quickReminder(msg)">
+                <svg lucideBell [size]="15"></svg>
+                Create reminder
+              </button>
+              <button type="button" class="btn-secondary full-btn" (click)="toggleStarSingle(msg)">
                 <svg lucideStar [size]="15" [class.starred]="msg.isStarred"></svg>
-                {{ msg.isStarred ? 'Unstar message' : 'Star message' }}
+                {{ msg.isStarred ? 'Unstar' : 'Star' }}
               </button>
               <button type="button" class="btn-danger-outline full-btn" (click)="deleteSingleMessage(msg)">
                 <svg lucideTrash [size]="15"></svg>
-                Delete message
+                Delete
               </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (moveCatOpen() && conversation(); as conv) {
+        <div class="sheet-backdrop" (click)="moveCatOpen.set(false)" role="presentation">
+          <div
+            class="sheet-panel"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="moveCatOpen.set(false)"
+            role="dialog"
+            aria-label="Move conversation to category"
+          >
+            <div class="sheet-header">
+              <h2>Move chat to</h2>
+              <button type="button" class="hdr-btn" aria-label="Close" (click)="moveCatOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <div class="cat-grid">
+              @for (cat of assignableCategories; track cat.id) {
+                <button
+                  type="button"
+                  class="cat-pill"
+                  [class.active]="conv.primaryCategoryId === cat.id"
+                  (click)="moveConversationTo(conv.id, cat.id)"
+                >
+                  {{ cat.label }}
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (contactSheetOpen()) {
+        <div class="sheet-backdrop" (click)="contactSheetOpen.set(false)" role="presentation">
+          <div
+            class="sheet-panel contact-modal"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="contactSheetOpen.set(false)"
+            role="dialog"
+            aria-label="Attach contact"
+          >
+            <div class="sheet-header">
+              <h2>Attach contact</h2>
+              <button type="button" class="hdr-btn" aria-label="Close" (click)="contactSheetOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <div class="field">
+              <label for="threadContactSearch">Search contacts</label>
+              <input
+                id="threadContactSearch"
+                type="search"
+                placeholder="Name or number"
+                [ngModel]="contactQuery()"
+                (ngModelChange)="contactQuery.set($event)"
+              />
+            </div>
+            <div class="contact-scroll">
+              @for (c of filteredContacts(); track c.id) {
+                <button type="button" class="contact-item" (click)="insertContactDraft(c)">
+                  <strong>{{ c.displayName }}</strong>
+                  <span>{{ c.phoneNumber }}</span>
+                </button>
+              } @empty {
+                <p class="empty-note">No contacts available. Check Contacts permission in Settings.</p>
+              }
             </div>
           </div>
         </div>
@@ -193,52 +432,64 @@ import { formatDateHeader, formatFullDateTime, formatShortTime } from '../../sha
     </div>
   `,
   styles: `
-    .thread-shell { display: flex; flex-direction: column; min-height: 100%; max-width: 720px; margin: 0 auto; background: var(--bg-app); padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom)); }
-    .thread-header {
-      position: sticky; top: 0; z-index: 20;
-      display: flex; align-items: center; gap: 10px;
-      padding: calc(10px + var(--safe-top)) 14px 10px;
-      background: var(--bg-header-slate);
-      border-bottom: 1px solid var(--divider);
-    }
-    .avatar-circle.small { width: 38px; height: 38px; font-size: var(--text-xs); }
+    .thread-shell { position: fixed; inset: 0; display: flex; flex-direction: column; max-width: 720px; margin: 0 auto; background: var(--bg-app); color: var(--text-primary); overflow: hidden; }
+    .thread-header { display: flex; align-items: center; gap: 8px; padding: calc(8px + var(--safe-top)) 10px 8px; background: var(--bg-header-slate); border-bottom: 1px solid var(--divider); flex-shrink: 0; min-height: calc(56px + var(--safe-top)); }
+    .hdr-btn { width: 38px; height: 38px; border-radius: 50%; border: none; background: transparent; color: var(--text-primary); display: grid; place-items: center; text-decoration: none; cursor: pointer; flex-shrink: 0; }
+    .sel-count { flex: 1; font-size: 19px; font-weight: 500; padding-left: 4px; }
+    .sel-actions { display: flex; align-items: center; gap: 2px; }
+    .accent-ic { color: var(--accent); }
+    .avatar-sm { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 600; flex-shrink: 0; }
     .hdr-meta { flex: 1; min-width: 0; }
-    .hdr-title { margin: 0; font-size: var(--text-md); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hdr-sub { font-size: 11px; color: var(--text-muted); }
-    .accent-icon { color: var(--accent); }
-    .messages-scroll { flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .bubble-wrap { display: flex; justify-content: flex-start; }
-    .bubble-wrap.outgoing { justify-content: flex-end; }
-    .bubble { max-width: 86%; padding: 11px 13px; border-radius: 18px 18px 18px 6px; background: var(--bg-surface-elevated); border: 1px solid var(--divider); user-select: none; -webkit-user-select: none; }
-    .bubble.outgoing { border-radius: 18px 18px 6px 18px; background: var(--accent); border-color: var(--accent); color: #ffffff; }
-    .msg-text { margin: 0; font-size: var(--text-sm); line-height: 1.48; white-space: pre-wrap; }
-    .inline-action { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 6px 11px; border-radius: var(--radius-pill); border: none; background: var(--accent-soft); color: var(--accent); font-size: var(--text-xs); font-weight: 700; text-decoration: none; cursor: pointer; }
-    .bubble.outgoing .inline-action { background: rgba(255, 255, 255, 0.2); color: #fff; }
-    .bubble-meta { margin-top: 6px; font-size: 10px; color: var(--text-muted); display: flex; gap: 4px; }
-    .bubble.outgoing .bubble-meta { color: rgba(255, 255, 255, 0.8); }
-    .bubble-actions { display: flex; gap: 8px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--divider); }
-    .mini-act { border: none; background: transparent; color: var(--text-muted); padding: 4px; cursor: pointer; display: grid; place-items: center; }
-    .mini-act.danger-act { color: var(--danger); margin-left: auto; }
-    .bubble.outgoing .mini-act { color: rgba(255, 255, 255, 0.85); }
+    .hdr-title { margin: 0; font-size: 17px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hdr-sub { font-size: 11px; color: var(--text-secondary); }
+    .menu-backdrop { position: fixed; inset: 0; z-index: 55; }
+    .overflow-menu { position: fixed; top: calc(var(--safe-top) + 48px); right: 10px; z-index: 60; width: 224px; padding: 6px 0; border-radius: 8px; background: #262830; box-shadow: 0 12px 32px rgba(0,0,0,.6); display: flex; flex-direction: column; max-height: 70vh; overflow-y: auto; }
+    :host-context([data-theme='light']) .overflow-menu { background: #fff; border: 1px solid var(--border-subtle); }
+    .menu-item { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 44px; padding: 0 16px; border: none; background: transparent; color: var(--text-primary); font-size: 15px; text-align: left; cursor: pointer; }
+    .m-ic { color: var(--text-secondary); flex-shrink: 0; }
+    .messages-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior-y: contain; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .date-pill { align-self: center; margin: 8px 0 4px; font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+    .msg-row { display: flex; align-items: center; justify-content: flex-start; gap: 10px; }
+    .msg-row.outgoing { justify-content: flex-end; }
+    .bubble { max-width: 82%; padding: 9px 13px 7px; border-radius: 14px 14px 14px 4px; background: #1c1d21; border: 1px solid rgba(255,255,255,.04); user-select: none; -webkit-user-select: none; }
+    :host-context([data-theme='light']) .bubble { background: #f1f5f9; border-color: var(--divider); }
+    .bubble.outgoing { border-radius: 14px 14px 4px 14px; background: #262c44; border-color: rgba(116,133,199,.25); color: #f8fafc; }
+    :host-context([data-theme='light']) .bubble.outgoing { background: var(--accent); color: #fff; }
+    .msg-row.selected .bubble { outline: 1.5px solid var(--accent); }
+    .msg-text { margin: 0; font-size: 15px; line-height: 1.42; white-space: pre-wrap; word-break: break-word; }
+    .inline-action { display: inline-flex; align-items: center; gap: 5px; margin-top: 7px; padding: 5px 10px; border-radius: 9999px; border: none; background: rgba(116,133,199,.22); color: #b9c5f6; font-size: 12px; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .bubble-meta { margin-top: 4px; font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+    .bubble.outgoing .bubble-meta { color: rgba(255,255,255,.68); }
+    .sent-tick { opacity: 0.8; }
     .starred { color: var(--cat-reminders); fill: var(--cat-reminders); }
-    .composer {
-      position: sticky; bottom: calc(var(--bottom-nav-height) + var(--safe-bottom));
-      display: flex; align-items: center; gap: 8px;
-      padding: 10px 14px; background: var(--bg-nav);
-      border-top: 1px solid var(--divider);
-    }
-    .sim-toggle { padding: 0 10px; min-height: 40px; border-radius: var(--radius-pill); border: 1px solid var(--border-subtle); background: var(--bg-surface-muted); color: var(--text-primary); font-size: 11px; font-weight: 700; cursor: pointer; flex-shrink: 0; }
-    .composer input { flex: 1; min-width: 0; min-height: 42px; padding: 0 14px; border-radius: var(--radius-pill); border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary); font-size: var(--text-sm); outline: none; }
-    .send-btn { width: 42px; height: 42px; border-radius: 50%; border: none; background: var(--accent); color: #ffffff; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
-    .send-btn:disabled { opacity: 0.45; }
-    .meta-grid { display: grid; grid-template-columns: 88px 1fr; gap: 8px 10px; margin: 0 0 14px; font-size: var(--text-sm); }
-    .meta-grid dt { color: var(--text-muted); font-weight: 600; }
+    .sel-check { width: 22px; height: 22px; border-radius: 6px; border: 1.8px solid var(--text-secondary); display: grid; place-items: center; flex-shrink: 0; }
+    .sel-check.checked { background: var(--accent); border-color: var(--accent); color: #0b0e18; }
+    .composer-dock { flex-shrink: 0; background: #141519; border-top: 1px solid var(--divider); padding-bottom: var(--safe-bottom); }
+    .quick-row { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 8px 12px 2px; }
+    .quick-row::-webkit-scrollbar { display: none; }
+    .qr-pill { padding: 6px 14px; border-radius: 9999px; border: 1px solid rgba(255,255,255,.22); background: transparent; color: var(--text-primary); font-size: 13px; white-space: nowrap; flex-shrink: 0; cursor: pointer; }
+    .composer { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px; }
+    .sim-toggle { padding: 0 9px; min-height: 36px; border-radius: 9999px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-size: 11px; font-weight: 700; cursor: pointer; flex-shrink: 0; }
+    .composer input { flex: 1; min-width: 0; min-height: 40px; padding: 0 12px; border-radius: 9999px; border: 1px solid var(--divider); background: var(--bg-app); color: var(--text-primary); font-size: 15px; outline: none; }
+    .send-btn { width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--accent); color: #fff; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
+    .send-btn:disabled { opacity: 0.35; }
+    .meta-grid { display: grid; grid-template-columns: 88px 1fr; gap: 8px 10px; margin: 0 0 14px; font-size: 14px; }
+    .meta-grid dt { color: var(--text-secondary); font-weight: 600; }
     .meta-grid dd { margin: 0; color: var(--text-primary); }
     .sheet-btn-stack { display: flex; flex-direction: column; gap: 8px; }
     .full-btn { width: 100%; }
+    .cat-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+    .cat-pill { padding: 8px 14px; border-radius: 9999px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-primary); font-size: 13px; cursor: pointer; }
+    .cat-pill.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .contact-modal { max-height: 75vh; display: flex; flex-direction: column; overflow: hidden; }
+    .contact-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 4px; }
+    .contact-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 8px; border: none; border-bottom: 1px solid var(--divider); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
+    .contact-item span, .empty-note { font-size: 12px; color: var(--text-secondary); }
   `,
 })
 export class ConversationPageComponent implements OnInit {
+  @ViewChild('messagesScroll') private messagesScroll?: ElementRef<HTMLElement>;
+
   readonly id = input.required<string>();
   readonly store = inject(SyntheticDataService);
   private readonly router = inject(Router);
@@ -246,18 +497,77 @@ export class ConversationPageComponent implements OnInit {
   private readonly smsDao = inject(SmsMessageDao);
   private readonly convDao = inject(ConversationDao);
   private readonly reader = inject(SMS_READER_PLUGIN);
+  private readonly sender = inject(SMS_SENDER_PLUGIN);
+  private readonly smsSync = inject(SmsSyncService);
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
 
   readonly draft = signal('');
   readonly selectedSim = signal<0 | 1>(0);
-  readonly selectedMessage = signal<SmsMessageItem | null>(null);
+  readonly availableSims = signal<SimInfo[]>([]);
+  readonly isSending = signal(false);
+
+  readonly selectedIds = signal<Set<number>>(new Set());
+  readonly isSelecting = computed(() => this.selectedIds().size > 0);
+  readonly detailsMessage = signal<SmsMessageItem | null>(null);
+  readonly menuOpen = signal(false);
+  readonly moveCatOpen = signal(false);
+  readonly showQuickReplies = signal(true);
+
+  readonly contactSheetOpen = signal(false);
+  readonly contactQuery = signal('');
+  readonly contacts = signal<DeviceContactItem[]>([]);
+
+  readonly quickReplies = QUICK_REPLIES;
   readonly assignableCategories = MESSAGE_CATEGORIES.filter((c) => c.id !== 'all');
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
+  private longPressTriggered = false;
 
   readonly convId = computed(() => Number(this.id()));
   readonly conversation = computed(() => this.store.getConversation(this.convId()));
   readonly threadMessages = computed(() => this.store.getMessagesForConversation(this.convId()));
+
+  readonly groupedMessages = computed<MessageDateGroup[]>(() => {
+    const groups: MessageDateGroup[] = [];
+    for (const msg of this.threadMessages()) {
+      const d = new Date(msg.timestampMs);
+      const dateKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      const prev = groups[groups.length - 1];
+      if (prev && prev.dateKey === dateKey) {
+        prev.messages.push(msg);
+      } else {
+        groups.push({
+          dateKey,
+          label: formatDayGroupLabel(msg.timestampMs),
+          messages: [msg],
+        });
+      }
+    }
+    return groups;
+  });
+
+  readonly allSelected = computed(() => {
+    const total = this.threadMessages().length;
+    return total > 0 && this.selectedIds().size === total;
+  });
+
+  readonly selectedAllStarred = computed(() => {
+    const sel = this.selectedMessagesList();
+    return sel.length > 0 && sel.every((m) => m.isStarred);
+  });
+
+  readonly filteredContacts = computed(() => {
+    const q = this.contactQuery().trim().toLowerCase();
+    const list = this.contacts();
+    if (!q) return list.slice(0, 80);
+    return list
+      .filter(
+        (c) =>
+          c.displayName.toLowerCase().includes(q) ||
+          c.phoneNumber.toLowerCase().includes(q)
+      )
+      .slice(0, 80);
+  });
 
   ngOnInit(): void {
     const conv = this.conversation();
@@ -265,15 +575,19 @@ export class ConversationPageComponent implements OnInit {
       this.selectedSim.set(conv.defaultSimSlot);
       this.store.markConversationRead(conv.id);
     }
+    void this.loadSims();
+    this.scrollToBottom();
   }
 
   startLongPress(msg: SmsMessageItem): void {
     this.cancelLongPress();
+    this.longPressTriggered = false;
     this.pressTimer = setTimeout(() => {
+      this.longPressTriggered = true;
       void this.haptics.medium();
-      this.selectedMessage.set(msg);
+      this.toggleSelection(msg.id);
       this.pressTimer = null;
-    }, 480);
+    }, 450);
   }
 
   cancelLongPress(): void {
@@ -287,7 +601,111 @@ export class ConversationPageComponent implements OnInit {
     event.preventDefault();
     this.cancelLongPress();
     void this.haptics.medium();
-    this.selectedMessage.set(msg);
+    this.toggleSelection(msg.id);
+  }
+
+  onBubbleTap(msg: SmsMessageItem): void {
+    if (this.longPressTriggered) {
+      this.longPressTriggered = false;
+      return;
+    }
+    if (this.isSelecting()) {
+      this.toggleSelection(msg.id);
+    }
+  }
+
+  clearSelection(): void {
+    this.selectedIds.set(new Set());
+  }
+
+  toggleSelectAll(): void {
+    if (this.allSelected()) {
+      this.clearSelection();
+    } else {
+      this.selectedIds.set(new Set(this.threadMessages().map((m) => m.id)));
+    }
+  }
+
+  selectAllFromMenu(): void {
+    this.menuOpen.set(false);
+    this.selectedIds.set(new Set(this.threadMessages().map((m) => m.id)));
+  }
+
+  async copySelected(): Promise<void> {
+    const sel = this.selectedMessagesList();
+    if (sel.length === 0) return;
+    const text = sel.map((m) => m.body).join('\n\n');
+    await this.copyText(text, sel.length === 1 ? 'Message copied' : `Copied ${sel.length} messages`);
+    this.clearSelection();
+  }
+
+  forwardSelected(): void {
+    const sel = this.selectedMessagesList();
+    if (sel.length === 0) return;
+    const text = sel.map((m) => m.body).join('\n\n');
+    this.clearSelection();
+    this.forwardText(text);
+  }
+
+  forwardText(text: string): void {
+    this.detailsMessage.set(null);
+    void this.router.navigate(['/compose'], { state: { forwardText: text } });
+  }
+
+  starSelected(): void {
+    const sel = this.selectedMessagesList();
+    if (sel.length === 0) return;
+    const shouldStar = !sel.every((m) => m.isStarred);
+    for (const msg of sel) {
+      if (msg.isStarred !== shouldStar) {
+        this.store.toggleStarMessage(msg.id);
+      }
+    }
+    this.toast.show(
+      shouldStar ? `Starred ${sel.length} message(s)` : `Unstarred ${sel.length} message(s)`,
+      'success'
+    );
+    this.clearSelection();
+  }
+
+  toggleStarSingle(msg: SmsMessageItem): void {
+    this.store.toggleStarMessage(msg.id);
+    const updated = this.store.messages().find((m) => m.id === msg.id) ?? null;
+    this.detailsMessage.set(updated);
+  }
+
+  openDetailsForSelected(): void {
+    const first = this.selectedMessagesList()[0];
+    if (!first) return;
+    this.detailsMessage.set(first);
+    this.clearSelection();
+  }
+
+  async deleteSelected(): Promise<void> {
+    const sel = this.selectedMessagesList();
+    if (sel.length === 0) return;
+    this.clearSelection();
+    for (const msg of sel) {
+      await this.deleteMessageInternal(msg);
+    }
+    await this.haptics.medium();
+    this.toast.show(
+      sel.length === 1 ? 'Message deleted' : `Deleted ${sel.length} messages`,
+      'info'
+    );
+    if (this.threadMessages().length === 0) {
+      void this.router.navigate(['/messages']);
+    }
+  }
+
+  async deleteSingleMessage(msg: SmsMessageItem): Promise<void> {
+    this.detailsMessage.set(null);
+    await this.deleteMessageInternal(msg);
+    await this.haptics.medium();
+    this.toast.show('Message deleted', 'info');
+    if (this.threadMessages().length === 0) {
+      void this.router.navigate(['/messages']);
+    }
   }
 
   time(ts: number): string {
@@ -298,16 +716,53 @@ export class ConversationPageComponent implements OnInit {
     return formatDateHeader(ts);
   }
 
-  fullDateTime(ts: number): string {
-    return formatFullDateTime(ts);
+  cycleSim(): void {
+    const count = Math.max(2, this.availableSims().length);
+    this.selectedSim.update((i) => (i + 1 >= count ? 0 : (i + 1) as 0 | 1));
   }
 
-  async send(conversationId: number): Promise<void> {
-    if (!this.draft().trim()) return;
-    this.store.sendSyntheticReply(conversationId, this.draft(), this.selectedSim());
-    this.draft.set('');
-    await this.haptics.light();
-    this.toast.show('Reply added', 'success');
+  useQuickReply(text: string): void {
+    this.draft.set(text);
+  }
+
+  toggleQuickReplies(): void {
+    this.showQuickReplies.update((v) => !v);
+    this.menuOpen.set(false);
+  }
+
+  async send(conversationId: number, address: string): Promise<void> {
+    const body = this.draft().trim();
+    if (!body || this.isSending()) return;
+    this.isSending.set(true);
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const activeSim = this.availableSims()[this.selectedSim()];
+        try {
+          await this.sender.sendSms({
+            clientRequestId: `reply_${Date.now()}`,
+            address,
+            body,
+            subscriptionId: activeSim?.subscriptionId,
+          });
+          this.draft.set('');
+          await this.haptics.light();
+          this.toast.show('SMS sent', 'success');
+          await this.smsSync.requestPermissionsAndSync(100, 50);
+          this.scrollToBottom();
+          return;
+        } catch {
+          this.toast.show('Grant SEND_SMS or set Default SMS App in Settings', 'warning');
+          return;
+        }
+      }
+      this.store.sendSyntheticReply(conversationId, body, this.selectedSim());
+      this.draft.set('');
+      await this.haptics.light();
+      this.toast.show('Reply added', 'success');
+      this.scrollToBottom();
+    } finally {
+      this.isSending.set(false);
+    }
   }
 
   async copyText(text: string, label: string): Promise<void> {
@@ -320,36 +775,8 @@ export class ConversationPageComponent implements OnInit {
     this.toast.show(label, 'success');
   }
 
-  async deleteSingleMessage(msg: SmsMessageItem): Promise<void> {
-    this.selectedMessage.set(null);
-
-    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
-      try {
-        const row = await this.smsDao.findById(msg.id);
-        if (row?.system_sms_id) {
-          try {
-            await this.reader.deleteMessage({ systemId: row.system_sms_id });
-          } catch {
-            // Non-default SMS app cannot delete from system provider; still remove locally.
-          }
-        }
-        await this.db.run('DELETE FROM sms_messages WHERE id = ?', [msg.id]);
-        await this.convDao.recalculateStats(msg.conversationId);
-      } catch {
-        // Proceed with removing from UI state.
-      }
-    }
-
-    this.store.deleteMessage(msg.id);
-    await this.haptics.medium();
-    this.toast.show('Message deleted', 'info');
-
-    if (this.threadMessages().length === 0) {
-      void this.router.navigate(['/messages']);
-    }
-  }
-
   quickReminder(msg: SmsMessageItem): void {
+    this.detailsMessage.set(null);
     this.store.addReminder({
       title: `Follow up: ${msg.address}`,
       description: msg.body.slice(0, 80),
@@ -364,12 +791,185 @@ export class ConversationPageComponent implements OnInit {
   changeCategory(messageId: number, categoryId: CategoryId): void {
     this.store.overrideMessageCategory(messageId, categoryId);
     const updated = this.store.messages().find((m) => m.id === messageId) ?? null;
-    this.selectedMessage.set(updated);
-    this.toast.show('Category updated manually', 'success');
+    this.detailsMessage.set(updated);
+    this.toast.show('Category updated', 'success');
+  }
+
+  openMoveCategory(): void {
+    this.menuOpen.set(false);
+    this.moveCatOpen.set(true);
+  }
+
+  async moveConversationTo(conversationId: number, categoryId: CategoryId): Promise<void> {
+    this.moveCatOpen.set(false);
+    this.store.setConversationCategory(conversationId, categoryId);
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        await this.db.run(
+          'UPDATE conversations SET primary_category_id = ?, updated_at = ? WHERE id = ?',
+          [categoryId, Date.now(), conversationId]
+        );
+      } catch {
+        // UI state already updated.
+      }
+    }
+    this.toast.show(`Moved chat to ${categoryId}`, 'success');
+  }
+
+  async togglePinChat(conversationId: number): Promise<void> {
+    this.menuOpen.set(false);
+    const next = !(this.conversation()?.isPinned ?? false);
+    this.store.togglePin(conversationId);
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        await this.convDao.setFlag(conversationId, 'is_pinned', next);
+      } catch {
+        // ignore
+      }
+    }
+    this.toast.show(next ? 'Chat pinned' : 'Chat unpinned', 'info');
+  }
+
+  async toggleMuteChat(conversationId: number): Promise<void> {
+    this.menuOpen.set(false);
+    const next = !(this.conversation()?.isMuted ?? false);
+    this.store.toggleMute(conversationId);
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        await this.convDao.setFlag(conversationId, 'is_muted', next);
+      } catch {
+        // ignore
+      }
+    }
+    this.toast.show(next ? 'Sender muted' : 'Sender unmuted', 'info');
+  }
+
+  async toggleArchiveChat(conversationId: number): Promise<void> {
+    this.menuOpen.set(false);
+    const next = !(this.conversation()?.isArchived ?? false);
+    this.store.toggleArchive(conversationId);
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        await this.convDao.setFlag(conversationId, 'is_archived', next);
+      } catch {
+        // ignore
+      }
+    }
+    this.toast.show(next ? 'Chat archived' : 'Chat unarchived', 'info');
+  }
+
+  async deleteChat(conversationId: number): Promise<void> {
+    this.menuOpen.set(false);
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        const convRow = await this.convDao.findById(conversationId);
+        if (convRow?.system_thread_id) {
+          try {
+            await this.reader.deleteThread({ threadId: convRow.system_thread_id });
+          } catch {
+            // Non-default SMS app removes local copy only.
+          }
+        }
+        await this.db.run('DELETE FROM sms_messages WHERE conversation_id = ?', [conversationId]);
+        await this.convDao.deleteById(conversationId);
+      } catch {
+        // ignore
+      }
+    }
+    this.store.deleteConversation(conversationId);
+    this.toast.show('Chat deleted', 'info');
+    void this.router.navigate(['/messages']);
+  }
+
+  async openAttachContact(): Promise<void> {
+    this.menuOpen.set(false);
+    this.contactQuery.set('');
+    this.contactSheetOpen.set(true);
+    if (!Capacitor.isNativePlatform()) {
+      this.contacts.set(
+        this.store
+          .conversations()
+          .filter((c) => /^\+?[\d\s\-()]{7,}$/.test(c.senderAddress))
+          .map((c) => ({
+            id: String(c.id),
+            displayName: c.displayName,
+            phoneNumber: c.senderAddress,
+            label: 'Mobile',
+          }))
+      );
+      return;
+    }
+    try {
+      const res = await this.reader.listContacts({ limit: 1000 });
+      this.contacts.set(res.contacts);
+    } catch {
+      this.contacts.set([]);
+    }
+  }
+
+  insertContactDraft(c: DeviceContactItem): void {
+    const snippet = `${c.displayName}: ${c.phoneNumber}`;
+    const existing = this.draft().trim();
+    this.draft.set(existing ? `${existing} ${snippet}` : snippet);
+    this.contactSheetOpen.set(false);
   }
 
   blockSender(address: string): void {
+    this.menuOpen.set(false);
     this.store.blockSender(address);
     this.toast.show(`Blocked ${address}`, 'warning');
+  }
+
+  private toggleSelection(messageId: number): void {
+    this.selectedIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  }
+
+  private selectedMessagesList(): SmsMessageItem[] {
+    const ids = this.selectedIds();
+    return this.threadMessages().filter((m) => ids.has(m.id));
+  }
+
+  private async deleteMessageInternal(msg: SmsMessageItem): Promise<void> {
+    if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
+      try {
+        const row = await this.smsDao.findById(msg.id);
+        if (row?.system_sms_id) {
+          try {
+            await this.reader.deleteMessage({ systemId: row.system_sms_id });
+          } catch {
+            // Non-default SMS app cannot delete from system provider.
+          }
+        }
+        await this.db.run('DELETE FROM sms_messages WHERE id = ?', [msg.id]);
+        await this.convDao.recalculateStats(msg.conversationId);
+      } catch {
+        // Proceed with UI removal.
+      }
+    }
+    this.store.deleteMessage(msg.id);
+  }
+
+  private async loadSims(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      const { sims } = await this.sender.getAvailableSims();
+      this.availableSims.set(sims);
+      const defaultIdx = sims.findIndex((s) => s.isDefaultSms);
+      if (defaultIdx === 0 || defaultIdx === 1) this.selectedSim.set(defaultIdx);
+    } catch {
+      // ignore
+    }
+  }
+
+  private scrollToBottom(): void {
+    setTimeout(() => {
+      const el = this.messagesScroll?.nativeElement;
+      if (el) el.scrollTop = el.scrollHeight;
+    }, 60);
   }
 }

@@ -168,6 +168,18 @@ export class SyntheticDataService {
     );
   }
 
+  toggleMute(conversationId: number): void {
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, isMuted: !c.isMuted } : c))
+    );
+  }
+
+  setConversationCategory(conversationId: number, categoryId: CategoryId): void {
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, primaryCategoryId: categoryId } : c))
+    );
+  }
+
   toggleRead(conversationId: number): void {
     this.conversations.update((list) =>
       list.map((c) =>

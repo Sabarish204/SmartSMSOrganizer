@@ -37,11 +37,13 @@ export class App implements OnInit, OnDestroy {
   private navSub: Subscription | null = null;
 
   ngOnInit(): void {
-    this.hideBottomNav.set(this.router.url.startsWith('/compose'));
+    const shouldHideNav = (url: string) =>
+      url.startsWith('/compose') || url.startsWith('/conversations/');
+    this.hideBottomNav.set(shouldHideNav(this.router.url));
     this.navSub = this.router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe((e) => {
-        this.hideBottomNav.set(e.urlAfterRedirects.startsWith('/compose'));
+        this.hideBottomNav.set(shouldHideNav(e.urlAfterRedirects));
         this.appViewport?.nativeElement.scrollTo({ top: 0, behavior: 'auto' });
       });
     void this.initialize();
