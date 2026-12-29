@@ -14,6 +14,14 @@ export interface SystemSmsRecord {
   status: 'received' | 'sent' | 'delivered' | 'failed' | 'queued';
 }
 
+export interface DeviceContactItem {
+  id: string;
+  displayName: string;
+  phoneNumber: string;
+  label: string;
+  photoUri?: string;
+}
+
 export interface SmsReaderPluginContract {
   checkPermissions(): Promise<{ readSms: string; readContacts: string }>;
   requestPermissions(): Promise<{ readSms: string; readContacts: string }>;
@@ -27,6 +35,10 @@ export interface SmsReaderPluginContract {
   resolveContacts(options: {
     phoneNumbers: string[];
   }): Promise<{ contacts: Record<string, { displayName: string; photoUri?: string }> }>;
+  listContacts(options?: {
+    query?: string;
+    limit?: number;
+  }): Promise<{ contacts: DeviceContactItem[]; permissionGranted: boolean }>;
   markThreadRead(options: { threadId: number; isRead: boolean }): Promise<{ updated: number }>;
   deleteThread(options: { threadId: number }): Promise<{ deleted: number }>;
   deleteMessage(options: { systemId: number }): Promise<{ deleted: boolean }>;
@@ -161,4 +173,24 @@ export interface DeviceInfoPluginContract {
   }>;
   requestIgnoreBatteryOptimization(): Promise<{ opened: boolean }>;
   getNetworkType(): Promise<{ connected: boolean; isWifi: boolean }>;
+}
+
+export interface PickedMediaResult {
+  fileName: string;
+  displayName: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewDataUrl?: string;
+}
+
+export interface MediaPickerPluginContract {
+  capturePhoto(): Promise<PickedMediaResult>;
+  pickFromGallery(): Promise<PickedMediaResult>;
+  pickGif(): Promise<PickedMediaResult>;
+  shareWithSystem(options: {
+    recipients: string[];
+    text: string;
+    fileName?: string;
+    mimeType?: string;
+  }): Promise<{ opened: boolean }>;
 }

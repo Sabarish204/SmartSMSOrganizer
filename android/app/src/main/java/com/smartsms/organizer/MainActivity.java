@@ -3,6 +3,7 @@ package com.smartsms.organizer;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.smartsms.organizer.nativeplugins.DeviceInfoPlugin;
+import com.smartsms.organizer.nativeplugins.MediaPickerPlugin;
 import com.smartsms.organizer.nativeplugins.NotificationPlugin;
 import com.smartsms.organizer.nativeplugins.SecureStoragePlugin;
 import com.smartsms.organizer.nativeplugins.SmsReaderPlugin;
@@ -22,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NotificationPlugin.class);
         registerPlugin(SecureStoragePlugin.class);
         registerPlugin(DeviceInfoPlugin.class);
+        registerPlugin(MediaPickerPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

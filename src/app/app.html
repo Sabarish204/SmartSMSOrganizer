@@ -2,5 +2,7 @@
   <router-outlet />
 </main>
 <app-toast-host />
-<app-bottom-nav [unreadCount]="store.unreadMessages()" />
+@if (!hideBottomNav()) {
+  <app-bottom-nav [unreadCount]="store.unreadMessages()" />
+}
 <app-lock-overlay />

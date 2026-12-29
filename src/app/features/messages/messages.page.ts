@@ -1,5 +1,4 @@
 import { Component, ElementRef, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -11,7 +10,6 @@ import {
   LucideKeyRound,
   LucideRefreshCw,
   LucideSearch,
-  LucideSend,
   LucideSettings,
   LucideSquarePen,
   LucideStar,
@@ -19,7 +17,6 @@ import {
 } from '@lucide/angular';
 import { CategoryId } from '../../core/models/category.model';
 import { ConversationItem, ReminderItem } from '../../core/models/sms.model';
-import { SMS_SENDER_PLUGIN } from '../../core/native/native-plugins';
 import { HapticsService } from '../../core/services/haptics.service';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
@@ -41,7 +38,6 @@ function isNumericPhoneSender(address: string): boolean {
   selector: 'app-messages-page',
   standalone: true,
   imports: [
-    FormsModule,
     RouterLink,
     LucideSearch,
     LucideEllipsisVertical,
@@ -54,7 +50,6 @@ function isNumericPhoneSender(address: string): boolean {
     LucideKeyRound,
     LucideSettings,
     LucideStar,
-    LucideSend,
     LucideX,
   ],
   template: `
@@ -264,52 +259,9 @@ function isNumericPhoneSender(address: string): boolean {
         }
       }
 
-      <button type="button" class="fab-btn" aria-label="New message" (click)="composeOpen.set(true)">
+      <a class="fab-btn" routerLink="/compose" aria-label="New message">
         <svg lucideSquarePen [size]="23" [strokeWidth]="2"></svg>
-      </button>
-
-      @if (composeOpen()) {
-        <div class="sheet-backdrop" (click)="composeOpen.set(false)" role="presentation">
-          <div
-            class="sheet-panel"
-            (click)="$event.stopPropagation()"
-            (keydown.escape)="composeOpen.set(false)"
-            role="dialog"
-            aria-label="New SMS"
-          >
-            <div class="sheet-header">
-              <h2>New message</h2>
-              <button type="button" class="icon-btn" aria-label="Close" (click)="composeOpen.set(false)">
-                <svg lucideX [size]="18"></svg>
-              </button>
-            </div>
-            <div class="field">
-              <label for="composeTo">Recipient number</label>
-              <input
-                id="composeTo"
-                type="tel"
-                placeholder="+91 98765 43210"
-                [ngModel]="composeTo()"
-                (ngModelChange)="composeTo.set($event)"
-              />
-            </div>
-            <div class="field">
-              <label for="composeBody">Message</label>
-              <textarea
-                id="composeBody"
-                rows="3"
-                placeholder="Type your SMS..."
-                [ngModel]="composeBody()"
-                (ngModelChange)="composeBody.set($event)"
-              ></textarea>
-            </div>
-            <button type="button" class="btn-primary full-btn" (click)="sendNewSms()">
-              <svg lucideSend [size]="16"></svg>
-              Send SMS
-            </button>
-          </div>
-        </div>
-      }
+      </a>
     </div>
   `,
   styles: `
@@ -634,17 +586,16 @@ function isNumericPhoneSender(address: string): boolean {
       place-items: center;
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
       cursor: pointer;
+      text-decoration: none;
     }
     .fab-btn:active { transform: scale(0.95); }
     .spin { animation: rotate 0.8s linear infinite; }
     @keyframes rotate { to { transform: rotate(360deg); } }
-    .full-btn { width: 100%; }
   `,
 })
 export class MessagesPageComponent implements OnDestroy {
   readonly store = inject(SyntheticDataService);
   readonly smsSync = inject(SmsSyncService);
-  private readonly sender = inject(SMS_SENDER_PLUGIN);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
@@ -677,10 +628,6 @@ export class MessagesPageComponent implements OnDestroy {
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
   }
-
-  readonly composeOpen = signal(false);
-  readonly composeTo = signal('');
-  readonly composeBody = signal('');
 
   readonly tabs: readonly { id: MessageTab; label: string }[] = [
     { id: 'personal', label: 'Personal' },
@@ -805,34 +752,6 @@ export class MessagesPageComponent implements OnDestroy {
     await this.haptics.light();
     this.toast.show(`Bill reminder: ${bill.title} (${this.inr(bill.amountMinor ?? 0)})`, 'info');
     void this.router.navigate(['/reminders']);
-  }
-
-  async sendNewSms(): Promise<void> {
-    const to = this.composeTo().trim();
-    const body = this.composeBody().trim();
-    if (!to || !body) {
-      this.toast.show('Enter recipient and message', 'warning');
-      return;
-    }
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await this.sender.sendSms({
-          clientRequestId: `cmp_${Date.now()}`,
-          address: to,
-          body,
-        });
-        this.toast.show('SMS sent', 'success');
-        this.composeOpen.set(false);
-        this.composeTo.set('');
-        this.composeBody.set('');
-        await this.smsSync.requestPermissionsAndSync(100, 50);
-      } catch {
-        this.toast.show('Set as Default SMS App in Settings to send SMS', 'warning');
-      }
-      return;
-    }
-    this.toast.show('SMS sending works on Android device', 'info');
-    this.composeOpen.set(false);
   }
 
   formatMsgTime(ts: number): string {

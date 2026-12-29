@@ -2,6 +2,7 @@ import { InjectionToken } from '@angular/core';
 import { registerPlugin } from '@capacitor/core';
 import type {
   DeviceInfoPluginContract,
+  MediaPickerPluginContract,
   NotificationPluginContract,
   SecureStoragePluginContract,
   SmsReaderPluginContract,
@@ -18,6 +19,7 @@ export const SmsReaderNative = registerPlugin<SmsReaderPluginContract>('SmsReade
     getMessageCount: async () => ({ total: 0 }),
     getMessages: async () => ({ messages: [], hasMore: false, totalCount: 0 }),
     resolveContacts: async () => ({ contacts: {} }),
+    listContacts: async () => ({ contacts: [], permissionGranted: false }),
     markThreadRead: async () => ({ updated: 0 }),
     deleteThread: async () => ({ deleted: 0 }),
     deleteMessage: async () => ({ deleted: false }),
@@ -155,3 +157,26 @@ export const DEVICE_INFO_PLUGIN = new InjectionToken<DeviceInfoPluginContract>('
   providedIn: 'root',
   factory: () => guardPluginProxy(DeviceInfoNative),
 });
+
+export const MediaPickerNative = registerPlugin<MediaPickerPluginContract>('MediaPicker', {
+  web: async () => ({
+    capturePhoto: async () => {
+      throw new Error('Camera capture is available on Android device');
+    },
+    pickFromGallery: async () => {
+      throw new Error('Gallery picker is available on Android device');
+    },
+    pickGif: async () => {
+      throw new Error('GIF picker is available on Android device');
+    },
+    shareWithSystem: async () => ({ opened: false }),
+  }),
+});
+
+export const MEDIA_PICKER_PLUGIN = new InjectionToken<MediaPickerPluginContract>(
+  'MEDIA_PICKER_PLUGIN',
+  {
+    providedIn: 'root',
+    factory: () => guardPluginProxy(MediaPickerNative),
+  }
+);

@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject, signal } from '@angular/core';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
@@ -32,13 +32,16 @@ export class App implements OnInit, OnDestroy {
   readonly store = inject(SyntheticDataService);
 
   readonly title = 'SmartSMS Organizer';
+  readonly hideBottomNav = signal(false);
   private appStateHandle: PluginListenerHandle | null = null;
   private navSub: Subscription | null = null;
 
   ngOnInit(): void {
+    this.hideBottomNav.set(this.router.url.startsWith('/compose'));
     this.navSub = this.router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
-      .subscribe(() => {
+      .subscribe((e) => {
+        this.hideBottomNav.set(e.urlAfterRedirects.startsWith('/compose'));
         this.appViewport?.nativeElement.scrollTo({ top: 0, behavior: 'auto' });
       });
     void this.initialize();

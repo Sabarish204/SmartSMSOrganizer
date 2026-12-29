@@ -18,6 +18,11 @@ export const routes: Routes = [
       import('./features/finance/finance.page').then((m) => m.FinancePageComponent),
   },
   {
+    path: 'compose',
+    loadComponent: () =>
+      import('./features/compose/compose.page').then((m) => m.ComposePageComponent),
+  },
+  {
     path: 'conversations/:id',
     loadComponent: () =>
       import('./features/conversations/conversation.page').then((m) => m.ConversationPageComponent),

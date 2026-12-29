@@ -244,6 +244,88 @@ class SmsReaderPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun listContacts(call: PluginCall) {
+        if (getPermissionState("readContacts") != PermissionState.GRANTED) {
+            call.resolve(JSObject().apply {
+                put("contacts", JSArray())
+                put("permissionGranted", false)
+            })
+            return
+        }
+        val query = call.getString("query")?.trim()?.lowercase().orEmpty()
+        val limit = call.getInt("limit", 500)?.coerceIn(1, 1500) ?: 500
+
+        scope.launch {
+            val results = JSArray()
+            val seenKeys = HashSet<String>()
+            try {
+                val projection = arrayOf(
+                    ContactsContract.CommonDataKinds.Phone._ID,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.TYPE,
+                    ContactsContract.CommonDataKinds.Phone.LABEL,
+                    ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
+                )
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone._ID)
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
+                    val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
+                    val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
+
+                    while (cursor.moveToNext() && results.length() < limit) {
+                        val name = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                        val number = if (numIdx >= 0 && !cursor.isNull(numIdx)) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                        if (number.isBlank()) continue
+
+                        val digits = number.filter { it.isDigit() }
+                        val dedupKey = if (digits.length >= 10) digits.takeLast(10) else digits
+                        if (dedupKey.isBlank() || !seenKeys.add(dedupKey)) continue
+
+                        if (query.isNotEmpty()) {
+                            val nameMatch = name.lowercase().contains(query)
+                            val numMatch = number.lowercase().contains(query) || digits.contains(query.filter { it.isDigit() }.ifEmpty { "__no__" })
+                            if (!nameMatch && !numMatch) continue
+                        }
+
+                        val phoneType = if (typeIdx >= 0 && !cursor.isNull(typeIdx)) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                        val customLabel = if (labelIdx >= 0 && !cursor.isNull(labelIdx)) cursor.getString(labelIdx) else null
+                        val label = ContactsContract.CommonDataKinds.Phone.getTypeLabel(context.resources, phoneType, customLabel).toString()
+                        val photoUri = if (photoIdx >= 0 && !cursor.isNull(photoIdx)) cursor.getString(photoIdx) else null
+
+                        results.put(JSObject().apply {
+                            put("id", if (idIdx >= 0 && !cursor.isNull(idIdx)) cursor.getLong(idIdx).toString() else dedupKey)
+                            put("displayName", name.ifBlank { number })
+                            put("phoneNumber", number)
+                            put("label", label)
+                            if (!photoUri.isNullOrBlank()) put("photoUri", photoUri)
+                        })
+                    }
+                }
+                call.resolve(JSObject().apply {
+                    put("contacts", results)
+                    put("permissionGranted", true)
+                })
+            } catch (e: SecurityException) {
+                call.resolve(JSObject().apply {
+                    put("contacts", JSArray())
+                    put("permissionGranted", false)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to list contacts", "PLATFORM_ERROR", e)
+            }
+        }
+    }
+
+    @PluginMethod
     fun markThreadRead(call: PluginCall) {
         if (!SmsRoleHelper.isDefaultSmsApp(context)) {
             call.reject("App must be Default SMS App to modify system SMS", "NOT_DEFAULT_SMS_APP")
