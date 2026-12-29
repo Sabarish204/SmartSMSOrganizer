@@ -62,6 +62,11 @@ export class App implements OnInit, OnDestroy {
         this.appStateHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
           if (isActive) {
             this.appLock.onAppForegrounded();
+            try {
+              void this.smsSync.refreshOnResume();
+            } catch {
+              this.logger.error('App', 'Resume SMS refresh failed', 'SMS_SYNC_RESUME_ERROR');
+            }
           } else {
             this.appLock.onAppBackgrounded();
           }

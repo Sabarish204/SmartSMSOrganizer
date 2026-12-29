@@ -40,13 +40,18 @@ const BUSINESS_PATTERNS =
   /\b(out\s+for\s+delivery|has\s+been\s+shipped|order\s*(?:#|id|no\.?)|dispatched|delivered\s+successfully|appointment\s+confirmed|service\s+request|ticket\s+#|invoice|tracking\s+id)\b/i;
 
 const BANKING_ALERT_PATTERNS =
-  /\b(beneficiary\s+added|statement\s+generated|e[- ]statement|pin\s+changed|card\s+blocked|limit\s+enhanced|mandate\s+created|standing\s+instruction|cheque\s+book)\b/i;
+  /\b(beneficiary\s+added|statement\s+generated|e[- ]statement|pin\s+changed|card\s+blocked|limit\s+enhanced|mandate\s+created|standing\s+instruction|cheque\s+book|loan|emi\b|credit\s+card|debit\s+card|a\/c|account)\b/i;
+
+// Indian TRAI DLT commercial sender headers: XX-YYYYYY-P (Promo), -S (Service), -T (Transactional), -G (Govt)
+const DLT_PROMO_SENDER = /^[A-Z]{2}-[A-Z0-9]+-P$/i;
+const DLT_SERVICE_SENDER = /^[A-Z]{2}-[A-Z0-9]+-(?:S|T|G)$/i;
+const DLT_GENERIC_HEADER = /^[A-Z]{2}-[A-Z0-9]{3,}$/i;
 
 /**
  * 100% offline rule-based SMS classifier supporting all 12 SmartSMS categories.
  * Priority: Blocked -> User-defined rules -> OTP -> Spam -> Travel -> Bills ->
  *           Transactions -> Banking -> Business -> Offers -> Promotions ->
- *           Personal (numeric contact) -> Unknown.
+ *           DLT commercial headers -> Personal (saved contact or 10-digit mobile) -> Unknown.
  */
 export function classifySms(
   sender: string,
@@ -93,7 +98,7 @@ export function classifySms(
     }
   }
 
-  // 3. Built-in offline heuristics
+  // 3. Saved contacts (real people) stay in Personal unless OTP/Spam override
   if (otp && !otp.isDeliveryPin) {
     return {
       categoryId: 'otp',
@@ -109,8 +114,21 @@ export function classifySms(
     return { categoryId: 'spam', source: 'rule', score: 0.92, matchedRuleId: 'builtin_spam', otp, transaction: null };
   }
 
+  // Real people saved as contacts with numeric phone numbers stay in Personal unless OTP/Spam override
+  if (context.isSavedContact && isPersonalPhoneNumber(cleanSender)) {
+    return { categoryId: 'personal', source: 'rule', score: 0.92, matchedRuleId: 'builtin_contact', otp, transaction: null };
+  }
+
   if (TRAVEL_PATTERNS.test(cleanBody) || /irctc|indigo|airindia|vistara/i.test(cleanSender)) {
     return { categoryId: 'travel', source: 'rule', score: 0.9, matchedRuleId: 'builtin_travel', otp, transaction };
+  }
+
+  // TRAI DLT Promotional suffix (-P) always routes to Promotions (even when mentioning loans/cards/Rs.)
+  if (DLT_PROMO_SENDER.test(cleanSender)) {
+    if (OFFER_PATTERNS.test(cleanBody)) {
+      return { categoryId: 'offers', source: 'rule', score: 0.92, matchedRuleId: 'builtin_dlt_promo_offer', otp, transaction: null };
+    }
+    return { categoryId: 'promotions', source: 'rule', score: 0.92, matchedRuleId: 'builtin_dlt_promo', otp, transaction: null };
   }
 
   if (BILL_PATTERNS.test(cleanBody)) {
@@ -144,10 +162,16 @@ export function classifySms(
     return { categoryId: 'promotions', source: 'rule', score: 0.8, matchedRuleId: 'builtin_promo', otp, transaction: null };
   }
 
-  if (context.isSavedContact || isPersonalPhoneNumber(cleanSender)) {
-    if (context.isSavedContact) {
-      return { categoryId: 'personal', source: 'rule', score: 0.9, matchedRuleId: 'builtin_contact', otp, transaction };
-    }
+  // Remaining DLT commercial service/transactional/govt headers (-S, -T, -G or XX-HEADER) never belong in Personal
+  if (DLT_SERVICE_SENDER.test(cleanSender) || DLT_GENERIC_HEADER.test(cleanSender)) {
+    return { categoryId: 'business', source: 'rule', score: 0.72, matchedRuleId: 'builtin_dlt_service', otp, transaction };
+  }
+
+  if (context.isSavedContact) {
+    return { categoryId: 'personal', source: 'rule', score: 0.9, matchedRuleId: 'builtin_contact', otp, transaction };
+  }
+
+  if (isPersonalPhoneNumber(cleanSender)) {
     return { categoryId: 'unknown', source: 'default', score: 0.5, matchedRuleId: null, otp, transaction };
   }
 

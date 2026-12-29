@@ -18,6 +18,7 @@ import {
   TransactionType,
 } from '../models/sms.model';
 import { CategoryDao } from '../../data-access/dao/category.dao';
+import { ConversationDao } from '../../data-access/dao/conversation.dao';
 import { DatabaseService } from '../../data-access/database/database.service';
 import type {
   BlockedSenderRow,
@@ -27,6 +28,8 @@ import type {
   SmsMessageRow,
   TransactionRow,
 } from '../../data-access/models/db-entities';
+import { SettingsRepository } from '../../data-access/repositories/settings.repository';
+import { classifySms } from '../engines/classifier.engine';
 import { SmartOrganizationService } from '../engines/smart-organization.service';
 import { AppLoggerService } from './app-logger.service';
 import { SyntheticDataService } from './synthetic-data.service';
@@ -67,6 +70,8 @@ const VALID_CATEGORIES = new Set<CategoryId>([
 export class SmsSyncService {
   private readonly organizer = inject(SmartOrganizationService);
   private readonly categoryDao = inject(CategoryDao);
+  private readonly convDao = inject(ConversationDao);
+  private readonly settingsRepo = inject(SettingsRepository);
   private readonly db = inject(DatabaseService);
   private readonly store = inject(SyntheticDataService);
   private readonly logger = inject(AppLoggerService);
@@ -80,6 +85,7 @@ export class SmsSyncService {
   readonly lastError = signal<string | null>(null);
   readonly importedCount = signal(0);
   private listenerHandle: PluginListenerHandle | null = null;
+  private lastResumeRefreshAt = 0;
 
   /**
    * Called once on native Android startup after SQLite initialization.
@@ -103,7 +109,7 @@ export class SmsSyncService {
    * Requests SMS, Contacts, and Notification permissions, reads existing device SMS,
    * resolves contact names, persists organized records in SQLite, and refreshes UI state.
    */
-  async requestPermissionsAndSync(maxMessages = 1500, pageSize = 150): Promise<SyncResult> {
+  async requestPermissionsAndSync(maxMessages = 10000, pageSize = 250): Promise<SyncResult> {
     if (!Capacitor.isNativePlatform()) {
       return { processed: 0, inserted: 0, duplicates: 0 };
     }
@@ -154,7 +160,12 @@ export class SmsSyncService {
       }
 
       const result = await this.importSystemMessages(maxMessages, pageSize);
-      await this.syncContactNames();
+      const resolvedConvIds = await this.syncContactNames();
+      const ranFullReclass = await this.reclassifyExistingMessagesOnce();
+      if (!ranFullReclass && resolvedConvIds.length > 0) {
+        await this.reclassifyConversations(resolvedConvIds);
+      }
+      this.lastResumeRefreshAt = Date.now();
       await this.hydrateStoreFromDatabase();
       return result;
     } catch (err) {
@@ -162,6 +173,34 @@ export class SmsSyncService {
       this.lastError.set(`Sync error: ${msg}`);
       this.logger.error('SmsSync', 'Permission or sync error', 'SMS_SYNC_ERROR');
       return { processed: 0, inserted: 0, duplicates: 0 };
+    }
+  }
+
+  /**
+   * Automatically refreshes recent SMS when returning to the app,
+   * rate-limited by a short cooldown to protect battery and avoid redundant work.
+   */
+  async refreshOnResume(minIntervalMs = 15_000): Promise<void> {
+    if (!Capacitor.isNativePlatform() || this.isSyncing()) return;
+    const now = Date.now();
+    if (now - this.lastResumeRefreshAt < minIntervalMs) return;
+
+    try {
+      const perms = await this.reader.checkPermissions();
+      const granted = perms.readSms === 'granted';
+      this.store.readSmsPermission.set(granted ? 'granted' : 'denied');
+      if (!granted || this.db.status() !== 'ready') return;
+
+      this.lastResumeRefreshAt = now;
+      await this.importSystemMessages(500, 100);
+      const resolvedConvIds = await this.syncContactNames();
+      const ranFullReclass = await this.reclassifyExistingMessagesOnce();
+      if (!ranFullReclass && resolvedConvIds.length > 0) {
+        await this.reclassifyConversations(resolvedConvIds);
+      }
+      await this.hydrateStoreFromDatabase();
+    } catch {
+      this.logger.error('SmsSync', 'Resume refresh failed', 'SMS_RESUME_ERROR');
     }
   }
 
@@ -248,7 +287,7 @@ export class SmsSyncService {
     return { processed: events.length, inserted, duplicates };
   }
 
-  async importSystemMessages(maxMessages = 500, pageSize = 100): Promise<SyncResult> {
+  async importSystemMessages(maxMessages = 10000, pageSize = 250): Promise<SyncResult> {
     if (this.isSyncing()) return { processed: 0, inserted: 0, duplicates: 0 };
     this.isSyncing.set(true);
 
@@ -349,15 +388,15 @@ export class SmsSyncService {
     const [convRows, msgRows, txRows, remRows, blockedRows, ruleRows, starredRows] =
       await Promise.all([
         this.db.query<ConversationRow>(
-          'SELECT * FROM conversations ORDER BY is_pinned DESC, last_message_at DESC LIMIT 500'
+          'SELECT * FROM conversations ORDER BY is_pinned DESC, last_message_at DESC LIMIT 1000'
         ),
         this.db.query<SmsMessageRow>(
-          'SELECT * FROM sms_messages WHERE is_deleted_local = 0 ORDER BY timestamp_ms DESC LIMIT 2000'
+          'SELECT * FROM sms_messages WHERE is_deleted_local = 0 ORDER BY timestamp_ms DESC LIMIT 10000'
         ),
         this.db.query<TransactionRow>(
-          'SELECT * FROM transactions ORDER BY tx_timestamp_ms DESC LIMIT 500'
+          'SELECT * FROM transactions ORDER BY tx_timestamp_ms DESC LIMIT 2000'
         ),
-        this.db.query<ReminderRow>('SELECT * FROM reminders ORDER BY due_at_ms ASC LIMIT 200'),
+        this.db.query<ReminderRow>('SELECT * FROM reminders ORDER BY due_at_ms ASC LIMIT 500'),
         this.db.query<BlockedSenderRow>('SELECT * FROM blocked_senders ORDER BY blocked_at DESC'),
         this.db.query<ClassificationRuleRow>(
           'SELECT * FROM classification_rules ORDER BY priority DESC'
@@ -480,17 +519,18 @@ export class SmsSyncService {
     });
   }
 
-  private async syncContactNames(): Promise<void> {
+  private async syncContactNames(): Promise<number[]> {
+    const resolvedConvIds: number[] = [];
     try {
       const perms = await this.reader.checkPermissions();
-      if (perms.readContacts !== 'granted') return;
+      if (perms.readContacts !== 'granted') return resolvedConvIds;
 
       const rows = await this.db.query<{ id: number; sender_address: string }>(
         `SELECT id, sender_address FROM conversations
          WHERE (display_name IS NULL OR display_name = '')
-         LIMIT 200`
+         LIMIT 1000`
       );
-      if (rows.length === 0) return;
+      if (rows.length === 0) return resolvedConvIds;
 
       const addresses = Array.from(new Set(rows.map((r) => r.sender_address)));
       const { contacts } = await this.reader.resolveContacts({ phoneNumbers: addresses });
@@ -502,11 +542,136 @@ export class SmsSyncService {
             match.displayName,
             row.id,
           ]);
+          resolvedConvIds.push(row.id);
         }
       }
     } catch {
       // Optional contact enrichment failure should never block inbox hydration.
     }
+    return resolvedConvIds;
+  }
+
+  private async reclassifyExistingMessagesOnce(): Promise<boolean> {
+    const FLAG_KEY = 'smartsms.reclass_v2_2';
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(FLAG_KEY) === '1') {
+        return false;
+      }
+    } catch {
+      // If storage is unavailable, avoid repeating full reclass endlessly.
+      return false;
+    }
+
+    try {
+      const convRows = await this.db.query<{ id: number; sender_address: string; display_name: string | null }>(
+        'SELECT id, sender_address, display_name FROM conversations'
+      );
+      const convIds = convRows.map((c) => c.id);
+      if (convIds.length > 0) {
+        await this.reclassifyConversations(convIds, convRows);
+      }
+      try {
+        localStorage.setItem(FLAG_KEY, '1');
+      } catch {
+        // ignore storage quota errors
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async reclassifyConversations(
+    conversationIds: number[],
+    preloadedConvs?: { id: number; sender_address: string; display_name: string | null }[]
+  ): Promise<void> {
+    if (conversationIds.length === 0) return;
+
+    const [blockedList, userRules] = await Promise.all([
+      this.settingsRepo.getBlockedSenders(),
+      this.settingsRepo.getEnabledRules(),
+    ]);
+    const blockedSet = new Set(blockedList.map((b) => b.address_normalized));
+
+    const CHUNK = 200;
+    const savedContactMap = new Map<number, boolean>();
+    const allConvs =
+      preloadedConvs ??
+      (await this.loadConversationChunks(conversationIds, CHUNK));
+    for (const c of allConvs) {
+      const name = c.display_name?.trim() ?? '';
+      const isSaved = name.length > 0 && name !== c.sender_address.trim();
+      savedContactMap.set(c.id, isSaved);
+    }
+
+    const msgRows: {
+      id: number;
+      conversation_id: number;
+      address: string;
+      body: string;
+      category_id: string;
+    }[] = [];
+    for (let i = 0; i < conversationIds.length; i += CHUNK) {
+      const slice = conversationIds.slice(i, i + CHUNK);
+      const batch = await this.db.query<{
+        id: number;
+        conversation_id: number;
+        address: string;
+        body: string;
+        category_id: string;
+      }>(
+        `SELECT id, conversation_id, address, body, category_id
+         FROM sms_messages
+         WHERE is_deleted_local = 0
+           AND category_source != 'manual'
+           AND conversation_id IN (${slice.map(() => '?').join(',')})`,
+        slice
+      );
+      msgRows.push(...batch);
+    }
+
+    const affectedConvs = new Set<number>();
+    const now = Date.now();
+    for (const m of msgRows) {
+      const result = classifySms(m.address, m.body, {
+        blockedSenders: blockedSet,
+        userRules,
+        isSavedContact: savedContactMap.get(m.conversation_id) ?? false,
+      });
+      if (result.categoryId !== m.category_id) {
+        await this.db.run(
+          `UPDATE sms_messages
+           SET category_id = ?, category_source = ?, classification_score = ?, matched_rule_id = ?, updated_at = ?
+           WHERE id = ?`,
+          [result.categoryId, result.source, result.score, result.matchedRuleId, now, m.id]
+        );
+        affectedConvs.add(m.conversation_id);
+      }
+    }
+
+    for (const convId of affectedConvs) {
+      await this.convDao.recalculateStats(convId);
+    }
+  }
+
+  private async loadConversationChunks(
+    conversationIds: number[],
+    chunkSize: number
+  ): Promise<{ id: number; sender_address: string; display_name: string | null }[]> {
+    const out: { id: number; sender_address: string; display_name: string | null }[] = [];
+    for (let i = 0; i < conversationIds.length; i += chunkSize) {
+      const slice = conversationIds.slice(i, i + chunkSize);
+      const batch = await this.db.query<{
+        id: number;
+        sender_address: string;
+        display_name: string | null;
+      }>(
+        `SELECT id, sender_address, display_name FROM conversations WHERE id IN (${slice.map(() => '?').join(',')})`,
+        slice
+      );
+      out.push(...batch);
+    }
+    return out;
   }
 }
 

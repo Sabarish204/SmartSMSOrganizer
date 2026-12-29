@@ -13,6 +13,11 @@ describe('classifier.engine', () => {
     expect(classifySms('BZ-MEGASL', 'New Year Clearance Sale is live! Shop now.').categoryId).toBe('promotions');
     expect(classifySms('+919800000101', 'Are we meeting at 7 PM?', { isSavedContact: true }).categoryId).toBe('personal');
     expect(classifySms('+919800000999', 'Hi is this the carpool number?').categoryId).toBe('unknown');
+    expect(classifySms('AX-HDFCBN-P', 'Best deal alert! Get a Loan of Rs. 86000').categoryId).toBe('promotions');
+    expect(classifySms('JK-KOTAKB-P', 'Dear Customer, Bills due? Get instant credit').categoryId).toBe('promotions');
+    expect(classifySms('JM-HDFCBK-S', 'A transaction of Rs. 15.00 was made using your card').categoryId).toBe('transactions');
+    expect(classifySms('AD-IPBMSG-S', 'Dear Customer, thank you for contacting us').categoryId).toBe('business');
+    expect(classifySms('+919800000102', 'Please send your account number for the loan EMI', { isSavedContact: true }).categoryId).toBe('personal');
   });
 
   it('honors blocked senders and user-defined rule priority', () => {

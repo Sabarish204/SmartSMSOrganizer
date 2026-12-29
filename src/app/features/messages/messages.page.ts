@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
@@ -24,13 +24,18 @@ import { HapticsService } from '../../core/services/haptics.service';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
-import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
+import { formatFullDateTime, formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
 
 type MessageTab = 'personal' | 'transactions' | 'promotions' | 'starred' | 'otp';
 
-const PERSONAL_CATS = new Set<CategoryId>(['personal', 'unknown', 'business']);
-const TX_CATS = new Set<CategoryId>(['transactions', 'banking', 'bills', 'otp', 'travel']);
+const TX_CATS = new Set<CategoryId>(['transactions', 'banking', 'bills', 'otp', 'travel', 'business']);
 const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
+
+function isNumericPhoneSender(address: string): boolean {
+  const trimmed = address.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 10 && /^[+\d\s\-()]+$/.test(trimmed);
+}
 
 @Component({
   selector: 'app-messages-page',
@@ -253,10 +258,8 @@ const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
           }
         </div>
         @if (visibleConversations().length > pageLimit()) {
-          <div class="load-more-wrap">
-            <button type="button" class="outline-pill" (click)="pageLimit.set(pageLimit() + 60)">
-              Load more ({{ visibleConversations().length - pageLimit() }} left)
-            </button>
+          <div #scrollSentinel class="scroll-sentinel" aria-hidden="true">
+            <span>Loading more…</span>
           </div>
         }
       }
@@ -559,9 +562,10 @@ const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
     }
     .row-title.unread { font-weight: 600; }
     .row-time {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--text-secondary);
       flex-shrink: 0;
+      white-space: nowrap;
     }
     .row-time.unread { color: var(--accent); font-weight: 500; }
     .row-bottom {
@@ -608,7 +612,13 @@ const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
       color: var(--text-secondary);
       max-width: 300px;
     }
-    .load-more-wrap { display: flex; justify-content: center; padding: 18px 0 6px; }
+    .scroll-sentinel {
+      display: flex;
+      justify-content: center;
+      padding: 18px 0 8px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
     .fab-btn {
       position: fixed;
       right: 18px;
@@ -631,7 +641,7 @@ const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
     .full-btn { width: 100%; }
   `,
 })
-export class MessagesPageComponent {
+export class MessagesPageComponent implements OnDestroy {
   readonly store = inject(SyntheticDataService);
   readonly smsSync = inject(SmsSyncService);
   private readonly sender = inject(SMS_SENDER_PLUGIN);
@@ -639,11 +649,34 @@ export class MessagesPageComponent {
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
 
+  private sentinelObserver: IntersectionObserver | null = null;
+
+  @ViewChild('scrollSentinel')
+  set scrollSentinel(ref: ElementRef<HTMLElement> | undefined) {
+    this.sentinelObserver?.disconnect();
+    this.sentinelObserver = null;
+    if (!ref || typeof IntersectionObserver === 'undefined') return;
+    this.sentinelObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          this.loadMore();
+        }
+      },
+      { root: null, rootMargin: '240px 0px' }
+    );
+    this.sentinelObserver.observe(ref.nativeElement);
+  }
+
   readonly activeTab = signal<MessageTab>('personal');
   readonly menuOpen = signal(false);
   readonly unreadOnly = signal(false);
   readonly showArchived = signal(false);
   readonly pageLimit = signal(60);
+
+  ngOnDestroy(): void {
+    this.sentinelObserver?.disconnect();
+    this.sentinelObserver = null;
+  }
 
   readonly composeOpen = signal(false);
   readonly composeTo = signal('');
@@ -684,7 +717,12 @@ export class MessagesPageComponent {
         if (c.isArchived) return false;
         if (unread && c.unreadCount === 0) return false;
 
-        if (tab === 'personal') return PERSONAL_CATS.has(c.primaryCategoryId);
+        if (tab === 'personal') {
+          return (
+            c.primaryCategoryId === 'personal' ||
+            (c.primaryCategoryId === 'unknown' && isNumericPhoneSender(c.senderAddress))
+          );
+        }
         if (tab === 'transactions') return TX_CATS.has(c.primaryCategoryId);
         if (tab === 'promotions') return PROMO_CATS.has(c.primaryCategoryId);
         if (tab === 'otp') return c.primaryCategoryId === 'otp';
@@ -700,6 +738,13 @@ export class MessagesPageComponent {
   selectTab(tab: MessageTab): void {
     this.activeTab.set(tab);
     this.pageLimit.set(60);
+  }
+
+  loadMore(): void {
+    const total = this.visibleConversations().length;
+    if (this.pageLimit() < total) {
+      this.pageLimit.update((n) => Math.min(total, n + 60));
+    }
   }
 
   hasUnreadDot(tab: MessageTab): boolean {
@@ -791,16 +836,7 @@ export class MessagesPageComponent {
   }
 
   formatMsgTime(ts: number): string {
-    const now = new Date();
-    const dt = new Date(ts);
-    const sameDay =
-      now.getFullYear() === dt.getFullYear() &&
-      now.getMonth() === dt.getMonth() &&
-      now.getDate() === dt.getDate();
-    if (sameDay) {
-      return dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
-    }
-    return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+    return formatFullDateTime(ts);
   }
 
   shortDate(ts: number): string {

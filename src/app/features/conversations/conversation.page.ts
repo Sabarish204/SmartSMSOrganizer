@@ -25,7 +25,7 @@ import { ConversationDao } from '../../data-access/dao/conversation.dao';
 import { SmsMessageDao } from '../../data-access/dao/sms-message.dao';
 import { DatabaseService } from '../../data-access/database/database.service';
 import { CategoryBadgeComponent } from '../../shared/components/category-badge/category-badge.component';
-import { formatDateHeader, formatShortTime } from '../../shared/utils/formatters';
+import { formatDateHeader, formatFullDateTime, formatShortTime } from '../../shared/utils/formatters';
 
 @Component({
   selector: 'app-conversation-page',
@@ -96,7 +96,7 @@ import { formatDateHeader, formatShortTime } from '../../shared/utils/formatters
               }
 
               <div class="bubble-meta">
-                <span>{{ time(msg.timestampMs) }}</span>
+                <span>{{ fullDateTime(msg.timestampMs) }}</span>
                 @if (msg.simLabel) {
                   <span>· {{ msg.simLabel }}</span>
                 }
@@ -296,6 +296,10 @@ export class ConversationPageComponent implements OnInit {
 
   date(ts: number): string {
     return formatDateHeader(ts);
+  }
+
+  fullDateTime(ts: number): string {
+    return formatFullDateTime(ts);
   }
 
   async send(conversationId: number): Promise<void> {

@@ -35,7 +35,7 @@ const BANK_PATTERNS: readonly { name: string; regex: RegExp }[] = [
 const PROMO_FINANCIAL_BAIT =
   /\b(pre[- ]approved|you\s+could\s+save|save\s+up\s+to|get\s+(?:up\s+to|flat)|win\s+|cashback\s+up\s+to|instant\s+loan|apply\s+now|zero\s+docs|eligibility|congratulations|discount\s+up\s+to)\b/i;
 
-const DEBIT_REGEX = /\b(debited|spent|sent|paid|withdrawn|purchase(?:d)?\s+of|deducted|auto[- ]?debit(?:ed)?|charged)\b/i;
+const DEBIT_REGEX = /\b(debited|spent|sent|paid|withdrawn|purchase(?:d)?\s+of|deducted|auto[- ]?debit(?:ed)?|charged|transaction\s+of|processed\s+(?:rs\.?|inr|₹))\b/i;
 const CREDIT_REGEX = /\b(credited|received|deposited|salary\s+credited)\b/i;
 const REFUND_REGEX = /\b(refund(?:ed)?|reversal|reversed)\b/i;
 const BILL_DUE_REGEX = /\b(bill\s+(?:of|for|amount)|is\s+due|due\s+(?:on|date|in)|payment\s+due|min(?:imum)?\s+due|total\s+due)\b/i;

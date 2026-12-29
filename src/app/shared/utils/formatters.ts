@@ -55,6 +55,19 @@ export function formatShortDate(timestampMs: number): string {
   });
 }
 
+export function formatFullDateTime(timestampMs: number): string {
+  const dt = new Date(timestampMs);
+  const datePart = dt.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = dt
+    .toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+    .toUpperCase();
+  return `${datePart}, ${timePart}`;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
