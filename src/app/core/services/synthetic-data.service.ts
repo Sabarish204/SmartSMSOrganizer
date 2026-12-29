@@ -190,6 +190,38 @@ export class SyntheticDataService {
     this.messages.update((list) => list.filter((m) => m.conversationId !== conversationId));
   }
 
+  deleteMessage(messageId: number): void {
+    const target = this.messages().find((m) => m.id === messageId);
+    if (!target) return;
+    const remaining = this.messages().filter((m) => m.id !== messageId);
+    this.messages.set(remaining);
+
+    const convRemaining = remaining
+      .filter((m) => m.conversationId === target.conversationId)
+      .sort((a, b) => b.timestampMs - a.timestampMs);
+
+    if (convRemaining.length === 0) {
+      this.conversations.update((list) => list.filter((c) => c.id !== target.conversationId));
+      return;
+    }
+
+    const latest = convRemaining[0];
+    this.conversations.update((list) =>
+      list.map((c) =>
+        c.id === target.conversationId
+          ? {
+              ...c,
+              messageCount: convRemaining.length,
+              lastMessagePreview: latest.body,
+              lastMessageAt: latest.timestampMs,
+              unreadCount: convRemaining.filter((m) => !m.isRead && m.direction === 'incoming')
+                .length,
+            }
+          : c
+      )
+    );
+  }
+
   toggleStarMessage(messageId: number): void {
     this.messages.update((list) =>
       list.map((m) => (m.id === messageId ? { ...m, isStarred: !m.isStarred } : m))

@@ -86,7 +86,9 @@ object SmsIncomingHelper {
             sender = address,
             preview = preview,
             categoryId = categoryId,
-            otpCode = otpHint
+            otpCode = otpHint,
+            fullBody = body,
+            systemSmsId = systemId ?: -1L
         )
     }
 }

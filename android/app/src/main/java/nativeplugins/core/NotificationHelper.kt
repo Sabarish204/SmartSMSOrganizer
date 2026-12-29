@@ -23,7 +23,13 @@ object NotificationHelper {
     const val CHANNEL_PROMOTIONS = "promotions"
 
     const val ACTION_COPY_OTP = "com.smartsms.organizer.ACTION_COPY_OTP"
+    const val ACTION_COPY_MESSAGE = "com.smartsms.organizer.ACTION_COPY_MESSAGE"
+    const val ACTION_MARK_READ = "com.smartsms.organizer.ACTION_MARK_READ"
+    const val ACTION_DELETE_SMS = "com.smartsms.organizer.ACTION_DELETE_SMS"
+
     const val EXTRA_OTP_VALUE = "extra_otp_value"
+    const val EXTRA_MESSAGE_BODY = "extra_message_body"
+    const val EXTRA_SYSTEM_SMS_ID = "extra_system_sms_id"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
 
@@ -69,7 +75,9 @@ object NotificationHelper {
         sender: String,
         preview: String,
         categoryId: String,
-        otpCode: String? = null
+        otpCode: String? = null,
+        fullBody: String? = null,
+        systemSmsId: Long = -1L
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -101,6 +109,35 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPending)
 
+        // Action 1: Mark as read
+        val markReadIntent = Intent(context, OtpCopyReceiver::class.java).apply {
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_SYSTEM_SMS_ID, systemSmsId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val markReadPending = PendingIntent.getBroadcast(
+            context,
+            notificationId + 20_000,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        builder.addAction(0, "Mark read", markReadPending)
+
+        // Action 2: Delete
+        val deleteIntent = Intent(context, OtpCopyReceiver::class.java).apply {
+            action = ACTION_DELETE_SMS
+            putExtra(EXTRA_SYSTEM_SMS_ID, systemSmsId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val deletePending = PendingIntent.getBroadcast(
+            context,
+            notificationId + 30_000,
+            deleteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        builder.addAction(0, "Delete", deletePending)
+
+        // Action 3: Copy OTP (preferred when detected) or Copy full message
         if (!otpCode.isNullOrBlank()) {
             val copyIntent = Intent(context, OtpCopyReceiver::class.java).apply {
                 action = ACTION_COPY_OTP
@@ -114,6 +151,22 @@ object NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(0, "Copy OTP", copyPending)
+        } else {
+            val textToCopy = (fullBody ?: preview).takeIf { it.isNotBlank() }
+            if (textToCopy != null) {
+                val copyMsgIntent = Intent(context, OtpCopyReceiver::class.java).apply {
+                    action = ACTION_COPY_MESSAGE
+                    putExtra(EXTRA_MESSAGE_BODY, textToCopy)
+                    putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                }
+                val copyMsgPending = PendingIntent.getBroadcast(
+                    context,
+                    notificationId + 10_000,
+                    copyMsgIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(0, "Copy", copyMsgPending)
+            }
         }
 
         try {
