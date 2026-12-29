@@ -10,7 +10,7 @@ const FONT_SCALE_STORAGE_KEY = 'smartsms.pref.fontScale';
 
 @Injectable({ providedIn: 'root' })
 export class ThemeService {
-  readonly mode = signal<ThemeMode>(this.readStored<ThemeMode>(THEME_STORAGE_KEY, 'system', ['light', 'dark', 'system']));
+  readonly mode = signal<ThemeMode>(this.readStored<ThemeMode>(THEME_STORAGE_KEY, 'dark', ['light', 'dark', 'system']));
   readonly accent = signal<AccentColor>(
     this.readStored<AccentColor>(ACCENT_STORAGE_KEY, 'blue', ['blue', 'emerald', 'violet', 'amber'])
   );

@@ -54,6 +54,10 @@ export class SyntheticDataService {
   readonly isDriveConnectedPreview = signal(true);
   readonly backupFrequency = signal<'manual' | 'daily' | 'weekly'>('daily');
   readonly backupWifiOnly = signal(true);
+  readonly showFinanceBalances = signal(true);
+  readonly financeSecurityEnabled = signal(false);
+  readonly showQuickReplies = signal(true);
+  readonly swipeAction = signal<'tab_change' | 'archive_read'>('tab_change');
 
   clearForDeviceMode(): void {
     this.dataSource.set('device');

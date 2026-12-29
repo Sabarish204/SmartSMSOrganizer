@@ -1,30 +1,26 @@
 import { Routes } from '@angular/router';
 
 export const routes: Routes = [
-  { path: '', redirectTo: 'home', pathMatch: 'full' },
+  { path: '', redirectTo: 'messages', pathMatch: 'full' },
   {
-    path: 'home',
+    path: 'messages',
     loadComponent: () =>
-      import('./features/dashboard/dashboard.page').then((m) => m.DashboardPageComponent),
+      import('./features/messages/messages.page').then((m) => m.MessagesPageComponent),
   },
   {
-    path: 'inbox',
-    loadComponent: () => import('./features/inbox/inbox.page').then((m) => m.InboxPageComponent),
+    path: 'reminders',
+    loadComponent: () =>
+      import('./features/reminders/reminders.page').then((m) => m.RemindersPageComponent),
+  },
+  {
+    path: 'finance',
+    loadComponent: () =>
+      import('./features/finance/finance.page').then((m) => m.FinancePageComponent),
   },
   {
     path: 'conversations/:id',
     loadComponent: () =>
       import('./features/conversations/conversation.page').then((m) => m.ConversationPageComponent),
-  },
-  {
-    path: 'categories',
-    loadComponent: () =>
-      import('./features/categories/categories.page').then((m) => m.CategoriesPageComponent),
-  },
-  {
-    path: 'insights',
-    loadComponent: () =>
-      import('./features/transactions/transactions.page').then((m) => m.TransactionsPageComponent),
   },
   {
     path: 'transactions/:id',
@@ -34,13 +30,13 @@ export const routes: Routes = [
       ),
   },
   {
-    path: 'otp',
-    loadComponent: () => import('./features/otp/otp.page').then((m) => m.OtpPageComponent),
+    path: 'insights',
+    loadComponent: () =>
+      import('./features/transactions/transactions.page').then((m) => m.TransactionsPageComponent),
   },
   {
-    path: 'reminders',
-    loadComponent: () =>
-      import('./features/reminders/reminders.page').then((m) => m.RemindersPageComponent),
+    path: 'otp',
+    loadComponent: () => import('./features/otp/otp.page').then((m) => m.OtpPageComponent),
   },
   {
     path: 'search',
@@ -69,5 +65,9 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./features/settings/rules.page').then((m) => m.RulesPageComponent),
   },
-  { path: '**', redirectTo: 'home' },
+  // Legacy redirects
+  { path: 'home', redirectTo: 'messages', pathMatch: 'full' },
+  { path: 'inbox', redirectTo: 'messages', pathMatch: 'full' },
+  { path: 'categories', redirectTo: 'messages', pathMatch: 'full' },
+  { path: '**', redirectTo: 'messages' },
 ];

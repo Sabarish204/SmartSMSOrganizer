@@ -1,13 +1,11 @@
 import { Component, input } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
-  LucideChartColumn,
+  LucideBell,
+  LucideCreditCard,
   LucideDynamicIcon,
-  LucideHouse,
   LucideIcon,
-  LucideInbox,
-  LucideLayoutGrid,
-  LucideSettings,
+  LucideMessageSquareText,
 } from '@lucide/angular';
 
 interface NavTab {
@@ -27,15 +25,16 @@ interface NavTab {
           class="nav-item"
           [routerLink]="tab.path"
           routerLinkActive="active"
-          [routerLinkActiveOptions]="{ exact: tab.path === '/home' }"
+          [routerLinkActiveOptions]="{ exact: tab.path === '/messages' }"
         >
-          <span class="pill" aria-hidden="true">
-            <svg [lucideIcon]="tab.icon" [size]="20" [strokeWidth]="2"></svg>
-            @if (tab.path === '/inbox' && unreadCount() > 0) {
+          <span class="icon-wrap" aria-hidden="true">
+            <svg [lucideIcon]="tab.icon" [size]="22" [strokeWidth]="1.9"></svg>
+            @if (tab.path === '/messages' && unreadCount() > 0) {
               <span class="tab-badge">{{ unreadCount() > 99 ? '99+' : unreadCount() }}</span>
             }
           </span>
           <span class="label">{{ tab.label }}</span>
+          <span class="active-bar" aria-hidden="true"></span>
         </a>
       }
       @if (unreadCount() > 0) {
@@ -50,61 +49,67 @@ interface NavTab {
       bottom: 0;
       z-index: 40;
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(3, 1fr);
       align-items: center;
       height: calc(var(--bottom-nav-height) + var(--safe-bottom));
-      padding: var(--space-1) var(--space-2) var(--safe-bottom);
+      padding: 6px var(--space-2) var(--safe-bottom);
       background: var(--bg-nav);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border-top: 1px solid var(--border-subtle);
+      border-top: 1px solid var(--divider);
     }
     .nav-item {
+      position: relative;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 3px;
+      gap: 4px;
+      height: 100%;
       min-height: var(--touch-target-min);
       text-decoration: none;
-      color: var(--text-muted);
-      font-size: var(--text-xs);
+      color: var(--text-primary);
+      opacity: 0.72;
+      font-size: 12px;
       font-weight: 500;
-      transition: color var(--duration-fast) var(--ease-standard);
+      transition: color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-fast) var(--ease-standard);
     }
-    .pill {
+    .icon-wrap {
       position: relative;
       display: grid;
       place-items: center;
-      width: 48px;
-      height: 28px;
-      border-radius: var(--radius-pill);
-      transition: background-color var(--duration-fast) var(--ease-standard),
-        transform var(--duration-fast) var(--ease-standard);
+      width: 32px;
+      height: 26px;
     }
     .tab-badge {
       position: absolute;
-      top: -2px;
-      right: 6px;
+      top: -4px;
+      right: -8px;
       min-width: 16px;
       height: 16px;
       padding: 0 4px;
       border-radius: var(--radius-pill);
       background: var(--accent);
-      color: var(--accent-contrast);
-      font-size: 10px;
+      color: #ffffff;
+      font-size: 9px;
       font-weight: 700;
       display: grid;
       place-items: center;
       line-height: 1;
     }
+    .active-bar {
+      width: 16px;
+      height: 2px;
+      border-radius: 2px;
+      background: transparent;
+      margin-top: 1px;
+    }
     .nav-item.active {
       color: var(--accent);
+      opacity: 1;
       font-weight: 600;
     }
-    .nav-item.active .pill {
-      background: var(--accent-soft);
-      transform: translateY(-1px);
+    .nav-item.active .active-bar {
+      background: var(--accent);
     }
   `,
 })
@@ -112,10 +117,8 @@ export class BottomNavComponent {
   readonly unreadCount = input(0);
 
   readonly tabs: readonly NavTab[] = [
-    { path: '/home', label: 'Home', icon: LucideHouse },
-    { path: '/inbox', label: 'Inbox', icon: LucideInbox },
-    { path: '/categories', label: 'Categories', icon: LucideLayoutGrid },
-    { path: '/insights', label: 'Insights', icon: LucideChartColumn },
-    { path: '/settings', label: 'Settings', icon: LucideSettings },
+    { path: '/messages', label: 'Messages', icon: LucideMessageSquareText },
+    { path: '/reminders', label: 'Reminders', icon: LucideBell },
+    { path: '/finance', label: 'Finance', icon: LucideCreditCard },
   ];
 }

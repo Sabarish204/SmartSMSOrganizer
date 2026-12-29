@@ -16,18 +16,16 @@ describe('App', () => {
     expect(fixture.componentInstance).toBeTruthy();
   });
 
-  it('should render the 5 primary bottom navigation tabs', () => {
+  it('should render the 3 primary bottom navigation tabs', () => {
     const fixture = TestBed.createComponent(App);
     fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
     const labels = Array.from(compiled.querySelectorAll('nav.bottom-nav a .label'));
-    expect(labels.length).toBe(5);
+    expect(labels.length).toBe(3);
     expect(labels.map((el) => el.textContent?.trim())).toEqual([
-      'Home',
-      'Inbox',
-      'Categories',
-      'Insights',
-      'Settings',
+      'Messages',
+      'Reminders',
+      'Finance',
     ]);
     expect(compiled.querySelector('nav.bottom-nav .tab-badge')?.textContent?.trim()).toBe('5');
   });

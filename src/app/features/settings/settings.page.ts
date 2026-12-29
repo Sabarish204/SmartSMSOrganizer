@@ -1,187 +1,241 @@
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
-  LucideChevronRight,
+  LucideArrowLeft,
+  LucideArrowLeftRight,
+  LucideBell,
   LucideCloudUpload,
+  LucideContrast,
+  LucideFilter,
+  LucideFlag,
+  LucideInfo,
+  LucideMessageSquare,
+  LucidePalette,
   LucideRefreshCw,
-  LucideShield,
-  LucideShieldExclamationPoint,
-  LucideSmartphone,
-  LucideSparkles,
+  LucideShieldCheck,
+  LucideX,
 } from '@lucide/angular';
+import { NOTIFICATION_PLUGIN } from '../../core/native/native-plugins';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
-import { AccentColor, FontScale, ThemeMode, ThemeService } from '../../core/services/theme.service';
+import { ThemeService } from '../../core/services/theme.service';
 import { ToastService } from '../../core/services/toast.service';
 import { DatabaseService } from '../../data-access/database/database.service';
-import { AppCardComponent } from '../../shared/components/app-card/app-card.component';
-import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
-import { SectionHeaderComponent } from '../../shared/components/section-header/section-header.component';
 
 @Component({
   selector: 'app-settings-page',
   standalone: true,
   imports: [
     RouterLink,
-    LucideChevronRight,
-    LucideSmartphone,
+    LucideArrowLeft,
+    LucideFlag,
     LucideRefreshCw,
     LucideCloudUpload,
-    LucideShield,
-    LucideSparkles,
-    LucideShieldExclamationPoint,
-    PageHeaderComponent,
-    SectionHeaderComponent,
-    AppCardComponent,
+    LucideFilter,
+    LucideBell,
+    LucideArrowLeftRight,
+    LucidePalette,
+    LucideContrast,
+    LucideShieldCheck,
+    LucideMessageSquare,
+    LucideInfo,
+    LucideX,
   ],
   template: `
-    <div class="page-shell">
-      <app-page-header title="Settings" subtitle="Personalize SmartSMS Organizer" />
+    <div class="settings-shell">
+      <header class="slate-header">
+        <a class="back-btn" routerLink="/messages" aria-label="Back to messages">
+          <svg lucideArrowLeft [size]="22"></svg>
+        </a>
+        <h1>Settings</h1>
+      </header>
 
-      <app-card [elevated]="true">
-        <div class="role-row">
-          <span class="role-icon"><svg lucideSmartphone [size]="20"></svg></span>
-          <div class="role-text">
-            <strong>Default SMS App</strong>
-            <span class="muted-note">
-              {{
-                store.isDefaultSmsApp()
-                  ? 'SmartSMS Organizer is your active default SMS app'
-                  : 'Required for sending, marking read, and deleting system SMS'
-              }}
-            </span>
+      <div class="settings-list">
+        <button type="button" class="s-row" (click)="statusOpen.set(true)">
+          <svg lucideFlag [size]="21" class="s-ic"></svg>
+          <span class="s-label">App status</span>
+          <span class="s-val">{{ store.isDefaultSmsApp() ? 'Default SMS app' : 'Not default' }}</span>
+        </button>
+
+        <button type="button" class="s-row" (click)="grantAndSync()">
+          <svg lucideRefreshCw [size]="21" class="s-ic" [class.spin]="smsSync.isSyncing()"></svg>
+          <span class="s-label">Sync &amp; permissions</span>
+          <span class="s-val">{{ store.readSmsPermission() === 'granted' ? store.totalMessages() + ' msgs' : 'Grant SMS' }}</span>
+        </button>
+
+        <a class="s-row" routerLink="/backup">
+          <svg lucideCloudUpload [size]="21" class="s-ic"></svg>
+          <span class="s-label">Backup &amp; restore</span>
+        </a>
+
+        <a class="s-row" routerLink="/settings/rules">
+          <svg lucideFilter [size]="21" class="s-ic"></svg>
+          <span class="s-label">Message rules</span>
+        </a>
+
+        <button type="button" class="s-row" (click)="openNotifications()">
+          <svg lucideBell [size]="21" class="s-ic"></svg>
+          <span class="s-label">Notifications</span>
+        </button>
+
+        <button type="button" class="s-row" (click)="toggleSwipeAction()">
+          <svg lucideArrowLeftRight [size]="21" class="s-ic"></svg>
+          <span class="s-label">Swipe actions</span>
+          <span class="s-val">{{ store.swipeAction() === 'tab_change' ? 'Tab change' : 'Archive / Read' }}</span>
+        </button>
+
+        <button type="button" class="s-row" (click)="cycleTheme()">
+          <svg lucidePalette [size]="21" class="s-ic"></svg>
+          <span class="s-label">Theme</span>
+          <span class="s-val">{{ themeLabel() }}</span>
+        </button>
+
+        <div class="s-row">
+          <svg lucideContrast [size]="21" class="s-ic"></svg>
+          <span class="s-label">Use system theme</span>
+          <button
+            type="button"
+            class="toggle-btn"
+            [class.on]="theme.mode() === 'system'"
+            aria-label="Toggle system theme"
+            (click)="toggleSystemTheme()"
+          ></button>
+        </div>
+
+        <div class="s-row">
+          <svg lucideShieldCheck [size]="21" class="s-ic"></svg>
+          <span class="s-label">Enable security for Finance</span>
+          <button
+            type="button"
+            class="toggle-btn"
+            [class.on]="store.financeSecurityEnabled()"
+            aria-label="Toggle Finance biometric lock"
+            (click)="store.financeSecurityEnabled.set(!store.financeSecurityEnabled())"
+          ></button>
+        </div>
+
+        <div class="s-row">
+          <svg lucideMessageSquare [size]="21" class="s-ic"></svg>
+          <span class="s-label">Show quick replies</span>
+          <button
+            type="button"
+            class="toggle-btn"
+            [class.on]="store.showQuickReplies()"
+            aria-label="Toggle quick replies"
+            (click)="store.showQuickReplies.set(!store.showQuickReplies())"
+          ></button>
+        </div>
+
+        <a class="s-row" routerLink="/settings/privacy">
+          <svg lucideShieldCheck [size]="21" class="s-ic"></svg>
+          <span class="s-label">Privacy &amp; App Lock</span>
+        </a>
+
+        <button type="button" class="s-row" (click)="aboutOpen.set(true)">
+          <svg lucideInfo [size]="21" class="s-ic"></svg>
+          <span class="s-label">About</span>
+          <span class="s-val">v2.0</span>
+        </button>
+      </div>
+
+      @if (statusOpen()) {
+        <div class="sheet-backdrop" (click)="statusOpen.set(false)" role="presentation">
+          <div class="sheet-panel" (click)="$event.stopPropagation()" (keydown.escape)="statusOpen.set(false)" role="dialog" aria-label="App status">
+            <div class="sheet-header">
+              <h2>App status &amp; permissions</h2>
+              <button type="button" class="icon-btn" aria-label="Close" (click)="statusOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <p class="muted-note">
+              SMS: <strong>{{ store.readSmsPermission() }}</strong> · DB: <strong>{{ db.status() }}</strong> · Synced: <strong>{{ store.totalMessages() }}</strong>
+            </p>
+            @if (smsSync.lastError(); as err) {
+              <p class="diag-err">{{ err }}</p>
+            } @else if (db.lastError(); as dbErr) {
+              <p class="diag-err">{{ dbErr }}</p>
+            } @else {
+              <p class="muted-note">
+                On Android 15/16 sideloaded APKs, if SMS permission is blocked, open <strong>App Info</strong> → ⋮ → <strong>Allow restricted settings</strong> → allow SMS &amp; Contacts.
+              </p>
+            }
+            <div class="sheet-actions">
+              <button type="button" class="btn-primary" (click)="setDefaultSms()">
+                {{ store.isDefaultSmsApp() ? 'Default SMS Active' : 'Set Default SMS' }}
+              </button>
+              <button type="button" class="btn-secondary" (click)="grantAndSync()">Grant &amp; Sync</button>
+              <button type="button" class="btn-secondary" (click)="openDefaultApps()">Default Apps</button>
+              <button type="button" class="btn-secondary" (click)="openAppInfo()">App Info</button>
+            </div>
           </div>
-          <span class="status-tag" [class.ok]="store.isDefaultSmsApp()">
-            {{ store.isDefaultSmsApp() ? 'Active' : 'Not set' }}
-          </span>
         </div>
-        <div class="action-row">
-          <button type="button" class="btn-primary btn-sm" (click)="setDefaultSms()">
-            {{ store.isDefaultSmsApp() ? 'Check Role' : 'Set Default SMS' }}
-          </button>
-          <button type="button" class="btn-secondary btn-sm" (click)="openDefaultApps()">
-            Default Apps
-          </button>
-        </div>
-      </app-card>
+      }
 
-      <app-section-header title="SMS Permissions &amp; Sync" />
-      <app-card>
-        <div class="role-row">
-          <span class="role-icon"><svg lucideRefreshCw [size]="19" [class.spin]="smsSync.isSyncing()"></svg></span>
-          <div class="role-text">
-            <strong>Read &amp; Organize Existing SMS</strong>
-            <span class="muted-note">
-              SMS: {{ store.readSmsPermission() }} · DB: {{ db.status() }} · Synced: {{ store.totalMessages() }}
-            </span>
+      @if (aboutOpen()) {
+        <div class="sheet-backdrop" (click)="aboutOpen.set(false)" role="presentation">
+          <div class="sheet-panel" (click)="$event.stopPropagation()" (keydown.escape)="aboutOpen.set(false)" role="dialog" aria-label="About SmartSMS Organizer">
+            <div class="sheet-header">
+              <h2>SmartSMS Organizer</h2>
+              <button type="button" class="icon-btn" aria-label="Close" (click)="aboutOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <p class="muted-note">Version 2.0 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, and AES-256-GCM encrypted backup.</p>
           </div>
-          <span class="status-tag" [class.ok]="store.readSmsPermission() === 'granted'">
-            {{ store.readSmsPermission() === 'granted' ? 'Granted' : 'Pending' }}
-          </span>
         </div>
-        <div class="action-row">
-          <button type="button" class="btn-primary btn-sm" (click)="grantAndSync()" [disabled]="smsSync.isSyncing()">
-            {{ smsSync.isSyncing() ? 'Syncing…' : 'Grant &amp; Sync SMS' }}
-          </button>
-          <button type="button" class="btn-secondary btn-sm" (click)="openAppInfo()">
-            App Info
-          </button>
-        </div>
-        @if (smsSync.lastError(); as err) {
-          <p class="diag-note">{{ err }}</p>
-        } @else if (db.lastError(); as dbErr) {
-          <p class="diag-note">Database error: {{ dbErr }}</p>
-        } @else {
-          <p class="hint-note">
-            On Android 15/16 sideloaded APKs, if SMS permission stays blocked, open <strong>App Info</strong> → tap ⋮ → <strong>Allow restricted settings</strong> → <strong>Permissions</strong> → allow <strong>SMS</strong> &amp; <strong>Contacts</strong>.
-          </p>
-        }
-      </app-card>
-
-      <app-section-header title="Appearance" />
-      <app-card>
-        <div class="sub-label">Theme Mode</div>
-        <div class="segmented">
-          @for (mode of themeModes; track mode) {
-            <button type="button" class="seg-btn" [class.active]="theme.mode() === mode" (click)="theme.setMode(mode)">
-              {{ mode }}
-            </button>
-          }
-        </div>
-        <div class="sub-label gap-top">Accent Color</div>
-        <div class="segmented">
-          @for (accent of accents; track accent) {
-            <button type="button" class="seg-btn" [class.active]="theme.accent() === accent" (click)="theme.setAccent(accent)">
-              {{ accent }}
-            </button>
-          }
-        </div>
-        <div class="sub-label gap-top">Text Size</div>
-        <div class="segmented">
-          @for (scale of fontScales; track scale) {
-            <button type="button" class="seg-btn" [class.active]="theme.fontScale() === scale" (click)="theme.setFontScale(scale)">
-              {{ scale.toUpperCase() }}
-            </button>
-          }
-        </div>
-      </app-card>
-
-      <app-section-header title="SIM Preferences" />
-      <app-card>
-        <div class="sub-label">Default Outgoing SIM</div>
-        <div class="segmented">
-          <button type="button" class="seg-btn" [class.active]="store.defaultSimSlot() === 0" (click)="store.defaultSimSlot.set(0)">SIM 1</button>
-          <button type="button" class="seg-btn" [class.active]="store.defaultSimSlot() === 1" (click)="store.defaultSimSlot.set(1)">SIM 2</button>
-        </div>
-      </app-card>
-
-      <app-section-header title="Data, Privacy &amp; Rules" />
-      <app-card [padded]="false">
-        <nav class="menu-list" aria-label="Settings sections">
-          <a routerLink="/backup">
-            <svg lucideCloudUpload [size]="18"></svg>
-            <span>Backup &amp; Restore</span>
-            <svg lucideChevronRight [size]="18" class="chev"></svg>
-          </a>
-          <a routerLink="/settings/privacy">
-            <svg lucideShield [size]="18"></svg>
-            <span>Privacy &amp; Security</span>
-            <svg lucideChevronRight [size]="18" class="chev"></svg>
-          </a>
-          <a routerLink="/settings/rules">
-            <svg lucideSparkles [size]="18"></svg>
-            <span>Classification Rules</span>
-            <svg lucideChevronRight [size]="18" class="chev"></svg>
-          </a>
-          <a routerLink="/spam">
-            <svg lucideShieldExclamationPoint [size]="18"></svg>
-            <span>Spam &amp; Blocked Senders</span>
-            <svg lucideChevronRight [size]="18" class="chev"></svg>
-          </a>
-        </nav>
-      </app-card>
+      }
     </div>
   `,
   styles: `
-    .role-row { display: flex; align-items: center; gap: 12px; }
-    .role-icon { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
-    .role-text { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: var(--text-sm); min-width: 0; }
-    .status-tag { padding: 3px 9px; border-radius: var(--radius-pill); background: var(--bg-surface-muted); color: var(--text-secondary); font-size: 11px; font-weight: 700; white-space: nowrap; }
-    .status-tag.ok { background: var(--success-soft); color: var(--success); }
-    .action-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-    .diag-note { margin: 10px 0 0; font-size: var(--text-xs); color: var(--danger); line-height: 1.4; word-break: break-word; }
-    .hint-note { margin: 10px 0 0; font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; }
+    .settings-shell {
+      min-height: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 20px);
+      background: var(--bg-app);
+      color: var(--text-primary);
+    }
+    .slate-header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: calc(var(--safe-top) + 12px) 12px 14px;
+      background: var(--bg-header-slate);
+      border-bottom: 1px solid var(--divider);
+    }
+    .slate-header h1 { margin: 0; font-size: 22px; font-weight: 400; color: var(--text-primary); }
+    .back-btn {
+      width: 40px; height: 40px; border-radius: 50%;
+      display: grid; place-items: center; color: var(--text-primary); text-decoration: none;
+    }
+    .settings-list { display: flex; flex-direction: column; }
+    .s-row {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      width: 100%;
+      min-height: 58px;
+      padding: 0 20px;
+      border: none;
+      border-bottom: 1px solid var(--divider);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 16px;
+      text-align: left;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .s-row:active { background: rgba(255, 255, 255, 0.04); }
+    .s-ic { color: var(--text-primary); opacity: 0.9; flex-shrink: 0; }
+    .s-label { flex: 1; }
+    .s-val { font-size: 14px; color: var(--text-muted); white-space: nowrap; }
     .spin { animation: rotate 0.8s linear infinite; }
     @keyframes rotate { to { transform: rotate(360deg); } }
-    .sub-label { font-size: var(--text-xs); font-weight: 700; color: var(--text-muted); margin-bottom: 8px; }
-    .gap-top { margin-top: 14px; }
-    .segmented { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 8px; }
-    .seg-btn { min-height: 40px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface-muted); color: var(--text-secondary); font-size: var(--text-xs); font-weight: 700; text-transform: capitalize; cursor: pointer; }
-    .seg-btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
-    .menu-list a { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 0 16px; color: var(--text-primary); text-decoration: none; font-size: var(--text-sm); font-weight: 600; border-bottom: 1px solid var(--border-subtle); }
-    .menu-list a:last-child { border-bottom: none; }
-    .menu-list span { flex: 1; }
-    .chev { color: var(--text-muted); }
+    .diag-err { font-size: 13px; color: var(--danger); line-height: 1.4; }
+    .sheet-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
   `,
 })
 export class SettingsPageComponent implements OnInit {
@@ -189,22 +243,50 @@ export class SettingsPageComponent implements OnInit {
   readonly store = inject(SyntheticDataService);
   readonly smsSync = inject(SmsSyncService);
   readonly db = inject(DatabaseService);
+  private readonly notifications = inject(NOTIFICATION_PLUGIN);
   private readonly toast = inject(ToastService);
 
-  readonly themeModes: readonly ThemeMode[] = ['light', 'dark', 'system'];
-  readonly accents: readonly AccentColor[] = ['blue', 'emerald', 'violet', 'amber'];
-  readonly fontScales: readonly FontScale[] = ['sm', 'md', 'lg', 'xl'];
+  readonly statusOpen = signal(false);
+  readonly aboutOpen = signal(false);
 
   ngOnInit(): void {
     void this.smsSync.refreshStatus();
   }
 
+  themeLabel(): string {
+    const m = this.theme.mode();
+    if (m === 'dark') return 'Midnight';
+    if (m === 'light') return 'Light';
+    return 'System';
+  }
+
+  cycleTheme(): void {
+    const next = this.theme.mode() === 'dark' ? 'light' : 'dark';
+    this.theme.setMode(next);
+  }
+
+  toggleSystemTheme(): void {
+    this.theme.setMode(this.theme.mode() === 'system' ? 'dark' : 'system');
+  }
+
+  toggleSwipeAction(): void {
+    this.store.swipeAction.set(
+      this.store.swipeAction() === 'tab_change' ? 'archive_read' : 'tab_change'
+    );
+  }
+
+  async openNotifications(): Promise<void> {
+    try {
+      await this.notifications.openNotificationSettings();
+    } catch {
+      this.toast.show('Open system notification settings on device', 'info');
+    }
+  }
+
   async setDefaultSms(): Promise<void> {
     const granted = await this.smsSync.requestDefaultSmsRole();
     this.toast.show(
-      granted
-        ? 'SmartSMS Organizer is now default SMS app'
-        : 'Could not set default — try Default Apps button',
+      granted ? 'SmartSMS Organizer is now default SMS app' : 'Could not set default — try Default Apps',
       granted ? 'success' : 'warning'
     );
   }
@@ -213,21 +295,16 @@ export class SettingsPageComponent implements OnInit {
     await this.smsSync.openDefaultAppsSettings();
   }
 
+  async openAppInfo(): Promise<void> {
+    await this.smsSync.openAppSettings();
+  }
+
   async grantAndSync(): Promise<void> {
     const res = await this.smsSync.requestPermissionsAndSync();
     if (this.store.readSmsPermission() === 'granted' && this.db.status() === 'ready') {
-      this.toast.show(
-        res.processed > 0
-          ? `Synced ${res.processed} SMS (${res.inserted} new)`
-          : 'No SMS messages found on device',
-        'success'
-      );
+      this.toast.show(`Synced ${res.processed} SMS messages`, 'success');
     } else if (this.smsSync.lastError()) {
-      this.toast.show('Check permission status in Settings', 'warning');
+      this.statusOpen.set(true);
     }
-  }
-
-  async openAppInfo(): Promise<void> {
-    await this.smsSync.openAppSettings();
   }
 }

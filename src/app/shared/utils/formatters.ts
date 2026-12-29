@@ -47,6 +47,14 @@ export function formatDateHeader(timestampMs: number): string {
   });
 }
 
+export function formatShortDate(timestampMs: number): string {
+  return new Date(timestampMs).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

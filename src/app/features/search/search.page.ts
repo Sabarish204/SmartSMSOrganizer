@@ -1,136 +1,232 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { LucideClock, LucideSearch, LucideStar } from '@lucide/angular';
+import { LucideArrowLeft, LucideClock, LucideSearch, LucideStar } from '@lucide/angular';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
-import { CategoryBadgeComponent } from '../../shared/components/category-badge/category-badge.component';
-import { EmptyStateComponent } from '../../shared/components/empty-state/empty-state.component';
-import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
-import { SectionHeaderComponent } from '../../shared/components/section-header/section-header.component';
+import { SmsMessageDao } from '../../data-access/dao/sms-message.dao';
+import { DatabaseService } from '../../data-access/database/database.service';
+import { SmsMessageRow } from '../../data-access/models/db-entities';
 import { formatInrMinor, formatRelativeTime } from '../../shared/utils/formatters';
+
+interface SearchHit {
+  id: number;
+  conversationId: number;
+  title: string;
+  body: string;
+  timestampMs: number;
+  isStarred?: boolean;
+}
 
 @Component({
   selector: 'app-search-page',
   standalone: true,
-  imports: [
-    FormsModule,
-    RouterLink,
-    LucideSearch,
-    LucideClock,
-    LucideStar,
-    PageHeaderComponent,
-    SectionHeaderComponent,
-    CategoryBadgeComponent,
-    EmptyStateComponent,
-  ],
+  imports: [FormsModule, RouterLink, LucideArrowLeft, LucideSearch, LucideClock, LucideStar],
   template: `
-    <div class="page-shell">
-      <app-page-header title="Search" subtitle="Messages, OTPs, amounts & merchants" backLink="/home" />
+    <div class="search-shell">
+      <header class="search-bar">
+        <a class="back-btn" routerLink="/messages" aria-label="Back to messages">
+          <svg lucideArrowLeft [size]="22"></svg>
+        </a>
+        <div class="search-field">
+          <svg lucideSearch [size]="18" class="s-ic"></svg>
+          <input
+            type="search"
+            placeholder="Search messages, OTPs, amounts..."
+            [ngModel]="query()"
+            (ngModelChange)="query.set($event)"
+            (keydown.enter)="commitSearch()"
+          />
+        </div>
+      </header>
 
-      <div class="search-input-wrap search-gap">
-        <svg lucideSearch [size]="18"></svg>
-        <input
-          type="search"
-          placeholder="Search content, sender, bank, amount, OTP..."
-          [ngModel]="query()"
-          (ngModelChange)="query.set($event)"
-          (keydown.enter)="commitSearch()"
-        />
-      </div>
-
-      <div class="chip-row">
-        <button type="button" class="chip" [class.active]="starredOnly()" (click)="starredOnly.set(!starredOnly())">
+      <div class="pill-row">
+        <button type="button" class="pill-tab" [class.active]="starredOnly()" (click)="starredOnly.set(!starredOnly())">
           <svg lucideStar [size]="13"></svg>
-          Starred only
+          Starred
         </button>
-        <button type="button" class="chip" [class.active]="scope() === 'all'" (click)="scope.set('all')">All</button>
-        <button type="button" class="chip" [class.active]="scope() === 'messages'" (click)="scope.set('messages')">Messages</button>
-        <button type="button" class="chip" [class.active]="scope() === 'transactions'" (click)="scope.set('transactions')">Transactions</button>
+        <button type="button" class="pill-tab" [class.active]="scope() === 'all'" (click)="scope.set('all')">All</button>
+        <button type="button" class="pill-tab" [class.active]="scope() === 'messages'" (click)="scope.set('messages')">Messages</button>
+        <button type="button" class="pill-tab" [class.active]="scope() === 'transactions'" (click)="scope.set('transactions')">Transactions</button>
       </div>
 
       @if (!query().trim() && !starredOnly()) {
-        <app-section-header
-          title="Recent Searches"
-          [actionLabel]="store.searchHistory().length ? 'Clear' : undefined"
-          (action)="store.clearSearchHistory()"
-        />
-        <div class="chip-row wrap">
-          @for (item of store.searchHistory(); track item) {
-            <button type="button" class="chip" (click)="query.set(item)">
-              <svg lucideClock [size]="13"></svg>
-              {{ item }}
-            </button>
-          } @empty {
-            <p class="muted-note">No recent searches yet.</p>
-          }
+        <div class="recent-wrap">
+          <div class="sec-row">
+            <span>Recent searches</span>
+            @if (store.searchHistory().length > 0) {
+              <button type="button" class="link-btn" (click)="store.clearSearchHistory()">Clear</button>
+            }
+          </div>
+          <div class="chip-wrap">
+            @for (item of store.searchHistory(); track item) {
+              <button type="button" class="pill-tab" (click)="query.set(item)">
+                <svg lucideClock [size]="13"></svg>
+                {{ item }}
+              </button>
+            }
+          </div>
         </div>
       } @else {
         @if (scope() !== 'transactions' && matchedMessages().length > 0) {
-          <app-section-header [title]="'Messages (' + matchedMessages().length + ')'" />
-          <div class="list-stack">
-            @for (msg of matchedMessages(); track msg.id) {
-              <a class="hit-card" [routerLink]="['/conversations', msg.conversationId]">
+          <div class="sec-row">Messages ({{ matchedMessages().length }})</div>
+          <div class="flat-list">
+            @for (hit of matchedMessages(); track hit.id) {
+              <a class="hit-row" [routerLink]="['/conversations', hit.conversationId]">
                 <div class="hit-top">
-                  <strong>{{ msg.address }}</strong>
-                  <span class="hit-time">{{ relative(msg.timestampMs) }}</span>
+                  <span class="hit-title">{{ hit.title }}</span>
+                  <span class="hit-time">{{ relative(hit.timestampMs) }}</span>
                 </div>
-                <p class="hit-body">{{ msg.body }}</p>
-                <app-category-badge [category]="msg.categoryId" />
+                <p class="hit-body">{{ hit.body }}</p>
               </a>
             }
           </div>
         }
 
         @if (scope() !== 'messages' && matchedTransactions().length > 0) {
-          <app-section-header [title]="'Transactions (' + matchedTransactions().length + ')'" />
-          <div class="list-stack">
+          <div class="sec-row">Transactions ({{ matchedTransactions().length }})</div>
+          <div class="flat-list">
             @for (tx of matchedTransactions(); track tx.id) {
-              <a class="hit-card" [routerLink]="['/transactions', tx.id]">
+              <a class="hit-row" [routerLink]="['/transactions', tx.id]">
                 <div class="hit-top">
-                  <strong>{{ tx.merchant }}</strong>
-                  <strong>{{ inr(tx.amountMinor) }}</strong>
+                  <span class="hit-title">{{ tx.merchant }}</span>
+                  <span class="hit-amt">{{ inr(tx.amountMinor) }}</span>
                 </div>
-                <span class="muted-note">{{ tx.bankName }} · {{ tx.categoryTag }}</span>
+                <p class="hit-body">{{ tx.bankName }} · {{ tx.categoryTag }}</p>
               </a>
             }
           </div>
         }
 
         @if (matchedMessages().length === 0 && matchedTransactions().length === 0) {
-          <app-empty-state title="No results found" description="Try another keyword, sender ID, or amount.">
-            <svg icon lucideSearch [size]="28"></svg>
-          </app-empty-state>
+          <p class="empty-note">No matches found (case-insensitive search across all synced messages).</p>
         }
       }
     </div>
   `,
   styles: `
-    .search-gap { margin-bottom: 10px; }
-    .chip-row.wrap { flex-wrap: wrap; }
-    .hit-card {
-      display: block; padding: 13px 14px; border-radius: var(--radius-lg);
-      background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    .search-shell {
+      min-height: 100%; max-width: 720px; margin: 0 auto;
+      padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 20px);
+      background: var(--bg-app); color: var(--text-primary);
+    }
+    .search-bar {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; align-items: center; gap: 8px;
+      padding: calc(var(--safe-top) + 10px) 14px 12px;
+      background: var(--bg-header-slate); border-bottom: 1px solid var(--divider);
+    }
+    .back-btn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: var(--text-primary); text-decoration: none; flex-shrink: 0; }
+    .search-field {
+      flex: 1; display: flex; align-items: center; gap: 8px;
+      min-height: 42px; padding: 0 14px; border-radius: 9999px;
+      background: var(--bg-surface-muted);
+    }
+    .search-field input {
+      flex: 1; min-width: 0; border: none; background: transparent;
+      color: var(--text-primary); font-size: 15px; outline: none;
+    }
+    .s-ic { color: var(--text-muted); flex-shrink: 0; }
+    .pill-row { display: flex; gap: 8px; padding: 12px 14px 6px; overflow-x: auto; scrollbar-width: none; }
+    .pill-tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      min-height: 34px; padding: 0 14px; border-radius: 9999px;
+      border: 1px solid var(--border-strong); background: transparent;
+      color: var(--text-primary); font-size: 13px; cursor: pointer; white-space: nowrap;
+    }
+    .pill-tab.active { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600; }
+    .recent-wrap { padding: 8px 16px; }
+    .sec-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px 6px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+    .link-btn { border: none; background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
+    .flat-list { display: flex; flex-direction: column; }
+    .hit-row {
+      display: block; padding: 13px 16px; border-bottom: 1px solid var(--divider);
       text-decoration: none; color: inherit;
     }
-    .hit-top { display: flex; justify-content: space-between; align-items: center; font-size: var(--text-sm); color: var(--text-primary); }
-    .hit-time { font-size: 11px; color: var(--text-muted); }
-    .hit-body { margin: 5px 0 8px; font-size: var(--text-xs); color: var(--text-secondary); line-height: 1.4; }
+    .hit-top { display: flex; justify-content: space-between; gap: 10px; font-size: 15px; }
+    .hit-title { font-weight: 600; color: var(--text-primary); }
+    .hit-time { font-size: 12px; color: var(--text-muted); flex-shrink: 0; }
+    .hit-amt { font-weight: 600; color: var(--text-primary); }
+    .hit-body { margin: 4px 0 0; font-size: 13px; color: var(--text-secondary); line-height: 1.4; }
+    .empty-note { padding: 48px 24px; text-align: center; color: var(--text-secondary); font-size: 14px; }
   `,
 })
 export class SearchPageComponent {
   readonly store = inject(SyntheticDataService);
+  private readonly db = inject(DatabaseService);
+  private readonly smsDao = inject(SmsMessageDao);
+
   readonly query = signal('');
   readonly starredOnly = signal(false);
   readonly scope = signal<'all' | 'messages' | 'transactions'>('all');
+  private readonly ftsRows = signal<SmsMessageRow[] | null>(null);
 
-  readonly matchedMessages = computed(() => {
+  constructor() {
+    // Query SQLite FTS5 directly when ready so search spans the entire message archive.
+    effect(() => {
+      const q = this.query().trim();
+      const starred = this.starredOnly();
+      if (!q || starred || this.db.status() !== 'ready') {
+        this.ftsRows.set(null);
+        return;
+      }
+      let cancelled = false;
+      void this.smsDao
+        .search(q, 100, 0)
+        .then((rows) => {
+          if (!cancelled) this.ftsRows.set(rows);
+        })
+        .catch(() => {
+          if (!cancelled) this.ftsRows.set(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    });
+  }
+
+  private readonly convNameById = computed(() => {
+    const map = new Map<number, string>();
+    for (const c of this.store.conversations()) {
+      map.set(c.id, c.displayName);
+    }
+    return map;
+  });
+
+  readonly matchedMessages = computed<SearchHit[]>(() => {
     const q = this.query().trim().toLowerCase();
     const starred = this.starredOnly();
-    return this.store.messages().filter((m) => {
-      if (starred && !m.isStarred) return false;
-      if (!q) return starred;
-      return `${m.address} ${m.body} ${m.otpCode ?? ''} ${m.categoryId}`.toLowerCase().includes(q);
-    });
+    const names = this.convNameById();
+    const fts = this.ftsRows();
+
+    if (fts !== null && !starred && q) {
+      return fts.map((r) => ({
+        id: r.id,
+        conversationId: r.conversation_id,
+        title: names.get(r.conversation_id) || r.address,
+        body: r.body,
+        timestampMs: r.timestamp_ms,
+      }));
+    }
+
+    return this.store
+      .messages()
+      .filter((m) => {
+        if (starred && !m.isStarred) return false;
+        if (!q) return starred;
+        const name = names.get(m.conversationId) ?? '';
+        return `${name} ${m.address} ${m.body} ${m.otpCode ?? ''} ${m.categoryId}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .map((m) => ({
+        id: m.id,
+        conversationId: m.conversationId,
+        title: names.get(m.conversationId) || m.address,
+        body: m.body,
+        timestampMs: m.timestampMs,
+        isStarred: m.isStarred,
+      }));
   });
 
   readonly matchedTransactions = computed(() => {
@@ -150,6 +246,7 @@ export class SearchPageComponent {
   relative(ts: number): string {
     return formatRelativeTime(ts);
   }
+
   inr(minor: number): string {
     return formatInrMinor(minor);
   }

@@ -1,16 +1,15 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
+  LucideArrowLeft,
+  LucideCalendarClock,
   LucideCircleCheck,
   LucideCircleX,
-  LucideCloudDownload,
-  LucideCloudUpload,
   LucideFileDown,
   LucideFileUp,
-  LucideLock,
-  LucideRefreshCw,
+  LucideHardDrive,
   LucideTrash,
-  LucideTriangleExclamationPoint,
   LucideWifi,
   LucideX,
 } from '@lucide/angular';
@@ -32,10 +31,7 @@ import { SyntheticDataService } from '../../core/services/synthetic-data.service
 import { ToastService } from '../../core/services/toast.service';
 import { DatabaseService } from '../../data-access/database/database.service';
 import { SettingsRepository } from '../../data-access/repositories/settings.repository';
-import { AppCardComponent } from '../../shared/components/app-card/app-card.component';
-import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
-import { SectionHeaderComponent } from '../../shared/components/section-header/section-header.component';
-import { formatBytes, formatRelativeTime } from '../../shared/utils/formatters';
+import { formatBytes } from '../../shared/utils/formatters';
 
 type BackupModal =
   | null
@@ -53,73 +49,49 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
   standalone: true,
   imports: [
     FormsModule,
-    LucideCloudUpload,
-    LucideCloudDownload,
+    RouterLink,
+    LucideArrowLeft,
+    LucideHardDrive,
+    LucideCalendarClock,
+    LucideWifi,
     LucideFileDown,
     LucideFileUp,
-    LucideLock,
-    LucideRefreshCw,
-    LucideTrash,
-    LucideWifi,
-    LucideTriangleExclamationPoint,
     LucideCircleCheck,
     LucideCircleX,
+    LucideTrash,
     LucideX,
-    PageHeaderComponent,
-    SectionHeaderComponent,
-    AppCardComponent,
   ],
   template: `
-    <div class="page-shell">
-      <app-page-header
-        title="Backup & Restore"
-        subtitle="Encrypted Google Drive & local backups"
-        backLink="/settings"
-      />
+    <div class="bkp-shell">
+      <header class="slate-header">
+        <a class="back-btn" routerLink="/settings" aria-label="Back to settings">
+          <svg lucideArrowLeft [size]="22"></svg>
+        </a>
+        <h1>Backup &amp; restore</h1>
+      </header>
 
-      <app-card [elevated]="true">
-        <div class="status-top">
-          <div class="status-info">
-            <div class="label-sm">Google Drive Status</div>
-            <strong class="status-title">
-              {{ driveConnected() ? 'Connected' : 'Not Connected' }}
-            </strong>
-            <div class="muted-note">
-              @if (driveConnected() && accountEmail()) {
-                {{ accountEmail() }} · appDataFolder scope
-              } @else {
-                Scope: drive.appdata (private hidden app folder)
-              }
-            </div>
-          </div>
-          @if (driveConnected()) {
-            <button type="button" class="btn-secondary btn-sm" (click)="disconnectDrive()">
-              Disconnect
-            </button>
-          } @else {
-            <button type="button" class="btn-primary btn-sm" (click)="openModal('connect')">
-              Connect
-            </button>
-          }
-        </div>
+      <section class="top-block">
+        <div class="total-size">Total size: {{ totalSizeLabel() }}</div>
+        <p class="desc">
+          Back up your SMS to Google Drive (encrypted with AES-256-GCM) or export an offline
+          encrypted file. If you switch devices, you can restore your messages safely.
+        </p>
 
-        <div class="action-grid">
+        <div class="pill-actions">
           <button
             type="button"
-            class="btn-primary"
+            class="solid-pill"
             [disabled]="isBusy()"
-            (click)="driveConnected() ? openModal('drive-backup') : openModal('connect')"
+            (click)="driveConnected() ? openModal('drive-backup') : openModal('local-export')"
           >
-            <svg lucideCloudUpload [size]="16"></svg>
-            Back Up Now
+            Backup
           </button>
           <button
             type="button"
-            class="btn-secondary"
+            class="outline-pill"
             [disabled]="isBusy()"
-            (click)="driveConnected() ? loadCloudBackups() : openModal('connect')"
+            (click)="driveConnected() ? loadCloudBackups() : openLocalHint()"
           >
-            <svg lucideCloudDownload [size]="16"></svg>
             Restore
           </button>
         </div>
@@ -135,208 +107,93 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             </div>
           </div>
         }
-      </app-card>
 
-      <app-section-header title="Encrypted Local File (.enc)" />
-      <app-card>
-        <p class="muted-note local-note">
-          Works completely offline — no Google OAuth setup required. Uses the same
-          <strong>PBKDF2-HMAC-SHA256 + AES-256-GCM</strong> encryption envelope.
-        </p>
-        <div class="action-grid">
-          <button
-            type="button"
-            class="btn-secondary"
-            [disabled]="isBusy()"
-            (click)="openModal('local-export')"
-          >
-            <svg lucideFileDown [size]="16"></svg>
-            Export .enc
-          </button>
-          <label class="btn-secondary file-label" [class.disabled]="isBusy()">
-            <svg lucideFileUp [size]="16"></svg>
-            Import .enc
-            <input
-              type="file"
-              accept=".enc,application/octet-stream"
-              class="sr-only"
-              [disabled]="isBusy()"
-              (change)="onLocalFileSelected($event)"
-            />
-          </label>
-        </div>
-      </app-card>
-
-      <div class="preview-banner key-warn">
-        <svg lucideTriangleExclamationPoint [size]="18"></svg>
-        <span>
-          <strong>AES-256-GCM Encryption:</strong> Keys are never stored inside backups. If your
-          passphrase is lost and your device is reset, backups cannot be decrypted.
-        </span>
-      </div>
-
-      @if (lastSummary(); as sum) {
-        <app-card>
-          <div class="summary-head">
-            <svg lucideCircleCheck [size]="18" class="ok-ic"></svg>
-            <strong>Restore Complete</strong>
+        @if (lastSummary(); as sum) {
+          <div class="status-msg ok">
+            <svg lucideCircleCheck [size]="16"></svg>
+            <span>Restored {{ sum.insertedMessages }} messages ({{ sum.skippedDuplicates }} skipped).</span>
           </div>
-          <p class="muted-note">
-            Inserted {{ sum.insertedMessages }} messages ({{ sum.skippedDuplicates }} duplicates
-            skipped), {{ sum.restoredTransactions }} transactions, {{ sum.restoredReminders }}
-            reminders.
-          </p>
-          @if (sum.systemRestoreSkippedReason) {
-            <p class="muted-note">{{ sum.systemRestoreSkippedReason }}</p>
-          } @else if (sum.systemInserted > 0 || sum.systemSkipped > 0) {
-            <p class="muted-note">
-              System SMS: {{ sum.systemInserted }} restored, {{ sum.systemSkipped }} skipped.
-            </p>
-          }
-        </app-card>
-      }
+        }
+        @if (lastError(); as err) {
+          <div class="status-msg err" role="alert">
+            <svg lucideCircleX [size]="16"></svg>
+            <span>{{ err }}</span>
+          </div>
+        }
+      </section>
 
-      @if (lastError(); as err) {
-        <div class="preview-banner err-banner" role="alert">
-          <svg lucideCircleX [size]="18"></svg>
-          <span>{{ err }}</span>
-        </div>
-      }
+      <div class="flat-list">
+        <button type="button" class="b-row" (click)="driveConnected() ? disconnectDrive() : openModal('connect')">
+          <svg lucideHardDrive [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Google Drive account</span>
+            <span class="b-sub">
+              {{ driveConnected() ? (accountEmail() || 'Connected (tap to disconnect)') : 'Not connected — tap to link' }}
+            </span>
+          </div>
+        </button>
 
-      <app-section-header title="Schedule & Preferences" />
-      <app-card>
-        <div class="chip-row">
-          <button
-            type="button"
-            class="chip"
-            [class.active]="frequency() === 'manual'"
-            (click)="setFrequency('manual')"
-          >
-            Manual
-          </button>
-          <button
-            type="button"
-            class="chip"
-            [class.active]="frequency() === 'daily'"
-            (click)="setFrequency('daily')"
-          >
-            Daily
-          </button>
-          <button
-            type="button"
-            class="chip"
-            [class.active]="frequency() === 'weekly'"
-            (click)="setFrequency('weekly')"
-          >
-            Weekly
-          </button>
-        </div>
-        <div class="pref-row">
-          <div class="pref-left">
-            <svg lucideWifi [size]="18"></svg>
-            <div>
-              <div class="label-bold">Wi-Fi only</div>
-              <div class="muted-note">Avoid mobile data during uploads</div>
-            </div>
+        <button type="button" class="b-row" (click)="cycleFrequency()">
+          <svg lucideCalendarClock [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Auto backup</span>
+            <span class="b-sub cap">{{ frequency() }}</span>
+          </div>
+        </button>
+
+        <div class="b-row">
+          <svg lucideWifi [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Wi-Fi only</span>
+            <span class="b-sub">Avoid mobile data during uploads</span>
           </div>
           <button
             type="button"
             class="toggle-btn"
             [class.on]="wifiOnly()"
-            aria-label="Toggle Wi-Fi only backups"
+            aria-label="Toggle Wi-Fi only"
             (click)="toggleWifiOnly()"
           ></button>
         </div>
-        <div class="pref-row">
-          <div class="pref-left">
-            <svg lucideLock [size]="18"></svg>
-            <div>
-              <div class="label-bold">Encryption</div>
-              <div class="muted-note">PBKDF2-HMAC-SHA256 (210k) + AES-256-GCM</div>
-            </div>
-          </div>
-          <span class="enc-pill">Active</span>
-        </div>
-      </app-card>
 
-      @if (driveConnected()) {
-        <app-section-header title="Cloud Backups (appDataFolder)" />
-        <app-card>
-          <div class="cloud-head">
-            <span class="muted-note">{{ cloudBackups().length }} encrypted archive(s)</span>
-            <button type="button" class="chip" [disabled]="isBusy()" (click)="loadCloudBackups()">
-              <svg lucideRefreshCw [size]="13" [class.spin]="restoreOrchestrator.phase() === 'listing'"></svg>
-              Refresh
-            </button>
+        <button type="button" class="b-row" (click)="openModal('local-export')">
+          <svg lucideFileDown [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Export encrypted file (.enc)</span>
+            <span class="b-sub">Works offline without Google OAuth</span>
           </div>
-          @if (cloudBackups().length === 0) {
-            <p class="muted-note">No backups found in Google Drive appDataFolder yet.</p>
-          } @else {
-            <div class="list-stack cloud-list">
-              @for (item of cloudBackups(); track item.fileId) {
-                <div class="hist-row cloud-row">
-                  <div class="hist-left">
-                    <svg lucideCloudDownload [size]="18" class="ok-ic"></svg>
-                    <div>
-                      <div class="label-bold">{{ item.backupType }} · {{ item.messageCount }} msgs</div>
-                      <div class="muted-note">
-                        {{ bytes(item.sizeBytes) }} · v{{ item.schemaVersion }} ·
-                        {{ item.keyId.slice(0, 8) || 'key' }}
-                      </div>
-                    </div>
-                  </div>
-                  <div class="cloud-btns">
-                    <button type="button" class="chip" (click)="selectCloudRestore(item)">
-                      Restore
-                    </button>
-                    <button
-                      type="button"
-                      class="mini-del"
-                      aria-label="Delete cloud backup"
-                      (click)="deleteCloud(item.fileId)"
-                    >
-                      <svg lucideTrash [size]="14"></svg>
-                    </button>
-                  </div>
-                </div>
-              }
-            </div>
-          }
-        </app-card>
-      }
+        </button>
 
-      <app-section-header title="Backup History" />
-      @if (history().length === 0) {
-        <app-card>
-          <p class="muted-note">No backups recorded yet on this device.</p>
-        </app-card>
-      } @else {
-        <div class="list-stack">
-          @for (item of history(); track item.id) {
-            <app-card>
-              <div class="hist-row">
-                <div class="hist-left">
-                  @if (item.status === 'success') {
-                    <svg lucideCircleCheck [size]="20" class="ok-ic"></svg>
-                  } @else {
-                    <svg lucideCircleX [size]="20" class="fail-ic"></svg>
-                  }
-                  <div>
-                    <div class="label-bold">
-                      {{ item.backupType }} backup · {{ relative(item.createdAtMs) }}
-                    </div>
-                    <div class="muted-note">
-                      @if (item.status === 'success') {
-                        {{ item.messageCount }} msgs · {{ bytes(item.sizeBytes) }} · key
-                        {{ item.keyId.slice(0, 8) }}
-                      } @else {
-                        {{ item.errorMessage }}
-                      }
-                    </div>
-                  </div>
-                </div>
+        <label class="b-row file-row">
+          <svg lucideFileUp [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Import encrypted file (.enc)</span>
+            <span class="b-sub">Non-destructive merge via dedup_hash</span>
+          </div>
+          <input
+            type="file"
+            accept=".enc,application/octet-stream"
+            class="sr-only"
+            [disabled]="isBusy()"
+            (change)="onLocalFileSelected($event)"
+          />
+        </label>
+      </div>
+
+      @if (driveConnected() && cloudBackups().length > 0) {
+        <div class="sub-head">Google Drive Backups</div>
+        <div class="flat-list">
+          @for (item of cloudBackups(); track item.fileId) {
+            <div class="b-row">
+              <div class="b-text">
+                <span class="b-title">{{ item.backupType }} · {{ item.messageCount }} msgs</span>
+                <span class="b-sub">{{ bytes(item.sizeBytes) }} · v{{ item.schemaVersion }}</span>
               </div>
-            </app-card>
+              <button type="button" class="outline-pill sm" (click)="selectCloudRestore(item)">Restore</button>
+              <button type="button" class="del-ic" aria-label="Delete" (click)="deleteCloud(item.fileId)">
+                <svg lucideTrash [size]="15"></svg>
+              </button>
+            </div>
           }
         </div>
       }
@@ -348,7 +205,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             (click)="$event.stopPropagation()"
             (keydown.escape)="closeModal()"
             role="dialog"
-            aria-label="Backup action"
+            aria-label="Backup dialog"
           >
             <div class="sheet-header">
               <h2>{{ modalTitle(modal) }}</h2>
@@ -359,60 +216,29 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
 
             @if (modal === 'connect') {
               <p class="muted-note">
-                Stored encrypted in hardware <strong>AndroidKeyStore</strong>. Use an OAuth 2.0
-                access token limited strictly to <code>drive.appdata</code>. See
-                <code>docs/BACKUP_RESTORE.md</code> to configure your personal Google Cloud OAuth
-                Client ID (no secrets are shipped inside this APK).
+                Stored securely in hardware <strong>AndroidKeyStore</strong> using the private
+                <code>drive.appdata</code> scope.
               </p>
               <div class="field">
                 <label for="driveEmail">Google Account Email (optional label)</label>
-                <input
-                  id="driveEmail"
-                  type="email"
-                  placeholder="you@gmail.com"
-                  [ngModel]="emailInput()"
-                  (ngModelChange)="emailInput.set($event)"
-                />
+                <input id="driveEmail" type="email" placeholder="you@gmail.com" [ngModel]="emailInput()" (ngModelChange)="emailInput.set($event)" />
               </div>
               <div class="field">
-                <label for="driveToken">Google OAuth 2.0 Access Token</label>
-                <input
-                  id="driveToken"
-                  type="password"
-                  placeholder="ya29...."
-                  [ngModel]="tokenInput()"
-                  (ngModelChange)="tokenInput.set($event)"
-                />
+                <label for="driveToken">OAuth 2.0 Access Token</label>
+                <input id="driveToken" type="password" placeholder="ya29...." [ngModel]="tokenInput()" (ngModelChange)="tokenInput.set($event)" />
               </div>
-              <button type="button" class="btn-primary full" (click)="connectDrive()">
-                Save &amp; Connect Drive
-              </button>
+              <button type="button" class="btn-primary full" (click)="connectDrive()">Save &amp; Connect</button>
             }
 
             @if (modal === 'drive-backup' || modal === 'local-export') {
-              <p class="muted-note">
-                Choose a strong passphrase (at least 8 characters). It is never saved inside the
-                backup file or sent anywhere.
-              </p>
+              <p class="muted-note">Minimum 8 characters. Keys are never stored inside the backup file.</p>
               <div class="field">
                 <label for="bkPass">Encryption Passphrase</label>
-                <input
-                  id="bkPass"
-                  type="password"
-                  placeholder="Enter passphrase"
-                  [ngModel]="passphrase()"
-                  (ngModelChange)="passphrase.set($event)"
-                />
+                <input id="bkPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
               </div>
               <div class="field">
                 <label for="bkPass2">Confirm Passphrase</label>
-                <input
-                  id="bkPass2"
-                  type="password"
-                  placeholder="Re-enter passphrase"
-                  [ngModel]="passphraseConfirm()"
-                  (ngModelChange)="passphraseConfirm.set($event)"
-                />
+                <input id="bkPass2" type="password" [ngModel]="passphraseConfirm()" (ngModelChange)="passphraseConfirm.set($event)" />
               </div>
               <button
                 type="button"
@@ -420,80 +246,34 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 [disabled]="isBusy()"
                 (click)="modal === 'drive-backup' ? executeDriveBackup() : executeLocalExport()"
               >
-                {{ modal === 'drive-backup' ? 'Encrypt & Upload to Drive' : 'Encrypt & Export File' }}
+                {{ modal === 'drive-backup' ? 'Encrypt & Upload' : 'Encrypt & Export .enc' }}
               </button>
             }
 
             @if (modal === 'drive-restore' && selectedCloud(); as target) {
-              <p class="muted-note">
-                Non-destructive merge via <code>dedup_hash</code>. Existing messages are preserved.
-              </p>
-              <dl class="r-grid">
-                <dt>Messages</dt><dd>{{ target.messageCount }}</dd>
-                <dt>Size</dt><dd>{{ bytes(target.sizeBytes) }}</dd>
-                <dt>Schema</dt><dd>v{{ target.schemaVersion }}</dd>
-                <dt>Key ID</dt><dd>{{ target.keyId.slice(0, 12) || '—' }}</dd>
-              </dl>
+              <p class="muted-note">{{ target.messageCount }} msgs · {{ bytes(target.sizeBytes) }} · non-destructive merge.</p>
               <div class="field">
                 <label for="rsPass">Backup Passphrase</label>
-                <input
-                  id="rsPass"
-                  type="password"
-                  placeholder="Enter passphrase"
-                  [ngModel]="passphrase()"
-                  (ngModelChange)="passphrase.set($event)"
-                />
+                <input id="rsPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
               </div>
               <label class="chk-row">
-                <input
-                  type="checkbox"
-                  [ngModel]="restoreSystemSms()"
-                  (ngModelChange)="restoreSystemSms.set($event)"
-                />
-                <span>Also restore into System SMS (requires Default SMS App)</span>
+                <input type="checkbox" [ngModel]="restoreSystemSms()" (ngModelChange)="restoreSystemSms.set($event)" />
+                <span>Also restore into System SMS</span>
               </label>
-              <button
-                type="button"
-                class="btn-primary full"
-                [disabled]="isBusy()"
-                (click)="executeDriveRestore(target)"
-              >
-                Verify, Decrypt &amp; Restore
-              </button>
+              <button type="button" class="btn-primary full" (click)="executeDriveRestore(target)">Verify &amp; Restore</button>
             }
 
             @if (modal === 'local-import') {
-              <p class="muted-note">
-                Selected: <strong>{{ selectedFileName() }}</strong>
-                ({{ bytes(selectedFileBytes()?.byteLength ?? 0) }}). Non-destructive merge via
-                <code>dedup_hash</code>.
-              </p>
+              <p class="muted-note">{{ selectedFileName() }} ({{ bytes(selectedFileBytes()?.byteLength ?? 0) }})</p>
               <div class="field">
                 <label for="liPass">Backup Passphrase</label>
-                <input
-                  id="liPass"
-                  type="password"
-                  placeholder="Enter passphrase"
-                  [ngModel]="passphrase()"
-                  (ngModelChange)="passphrase.set($event)"
-                />
+                <input id="liPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
               </div>
               <label class="chk-row">
-                <input
-                  type="checkbox"
-                  [ngModel]="restoreSystemSms()"
-                  (ngModelChange)="restoreSystemSms.set($event)"
-                />
-                <span>Also restore into System SMS (requires Default SMS App)</span>
+                <input type="checkbox" [ngModel]="restoreSystemSms()" (ngModelChange)="restoreSystemSms.set($event)" />
+                <span>Also restore into System SMS</span>
               </label>
-              <button
-                type="button"
-                class="btn-primary full"
-                [disabled]="isBusy()"
-                (click)="executeLocalImport()"
-              >
-                Verify, Decrypt &amp; Import
-              </button>
+              <button type="button" class="btn-primary full" (click)="executeLocalImport()">Verify &amp; Import</button>
             }
           </div>
         </div>
@@ -501,40 +281,57 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     </div>
   `,
   styles: `
-    .status-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-    .status-info { min-width: 0; }
-    .label-sm { font-size: var(--text-xs); color: var(--text-muted); font-weight: 600; }
-    .status-title { display: block; font-size: var(--text-lg); margin: 2px 0; }
-    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .local-note { margin: 0 0 12px; }
-    .file-label { cursor: pointer; }
-    .file-label.disabled { opacity: 0.5; pointer-events: none; }
+    .bkp-shell {
+      min-height: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 20px);
+      background: var(--bg-app);
+      color: var(--text-primary);
+    }
+    .slate-header {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; align-items: center; gap: 12px;
+      padding: calc(var(--safe-top) + 12px) 12px 14px;
+      background: var(--bg-header-slate);
+      border-bottom: 1px solid var(--divider);
+    }
+    .slate-header h1 { margin: 0; font-size: 22px; font-weight: 400; }
+    .back-btn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--text-primary); text-decoration: none; }
+    .top-block { padding: 18px 20px 20px; border-bottom: 1px solid var(--divider); }
+    .total-size { font-size: 16px; font-weight: 500; margin-bottom: 8px; }
+    .desc { margin: 0 0 18px; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }
+    .pill-actions { display: flex; gap: 12px; }
+    .solid-pill, .outline-pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 38px; padding: 0 22px; border-radius: 9999px;
+      font-size: 14px; font-weight: 500; cursor: pointer;
+    }
+    .solid-pill { background: var(--accent); border: 1px solid var(--accent); color: #ffffff; }
+    .outline-pill { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+    .outline-pill.sm { min-height: 32px; padding: 0 14px; font-size: 12px; }
     .progress-wrap { margin-top: 14px; }
-    .progress-label { display: flex; justify-content: space-between; font-size: var(--text-xs); color: var(--text-secondary); margin-bottom: 6px; font-weight: 600; }
-    .progress-track { height: 6px; border-radius: var(--radius-pill); background: var(--bg-surface-muted); overflow: hidden; }
+    .progress-label { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; }
+    .progress-track { height: 5px; border-radius: 9999px; background: var(--bg-surface-muted); overflow: hidden; }
     .progress-fill { height: 100%; background: var(--accent); transition: width 180ms ease; }
-    .key-warn { margin-top: 12px; background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning) 30%, transparent); }
-    .err-banner { margin-top: 12px; background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 30%, transparent); color: var(--danger); }
-    .summary-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: var(--text-sm); }
-    .pref-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-top: 1px solid var(--border-subtle); gap: 10px; }
-    .pref-left { display: flex; align-items: center; gap: 12px; color: var(--text-secondary); }
-    .label-bold { font-size: var(--text-sm); font-weight: 700; color: var(--text-primary); text-transform: capitalize; }
-    .enc-pill { padding: 3px 10px; border-radius: var(--radius-pill); background: var(--success-soft); color: var(--success); font-size: 11px; font-weight: 700; }
-    .cloud-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .cloud-list { gap: 10px; }
-    .cloud-row { padding-top: 8px; border-top: 1px solid var(--border-subtle); }
-    .cloud-btns { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .mini-del { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border-subtle); background: transparent; color: var(--danger); display: grid; place-items: center; cursor: pointer; }
-    .spin { animation: rotate 0.8s linear infinite; }
-    @keyframes rotate { to { transform: rotate(360deg); } }
-    .hist-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-    .hist-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .ok-ic { color: var(--success); flex-shrink: 0; }
-    .fail-ic { color: var(--danger); flex-shrink: 0; }
-    .r-grid { display: grid; grid-template-columns: 90px 1fr; gap: 8px; margin: 14px 0 18px; font-size: var(--text-sm); }
-    .r-grid dt { color: var(--text-muted); font-weight: 600; }
-    .r-grid dd { margin: 0; font-weight: 600; word-break: break-all; }
-    .chk-row { display: flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--text-secondary); margin: 8px 0 14px; }
+    .status-msg { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
+    .status-msg.ok { color: var(--success); }
+    .status-msg.err { color: var(--danger); }
+    .flat-list { display: flex; flex-direction: column; }
+    .b-row {
+      display: flex; align-items: center; gap: 18px; width: 100%; min-height: 64px;
+      padding: 10px 20px; border: none; border-bottom: 1px solid var(--divider);
+      background: transparent; color: var(--text-primary); text-align: left; cursor: pointer;
+    }
+    .file-row { cursor: pointer; }
+    .b-ic { color: var(--text-secondary); flex-shrink: 0; }
+    .b-text { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .b-title { font-size: 16px; color: var(--text-primary); }
+    .b-sub { font-size: 14px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .b-sub.cap { text-transform: capitalize; }
+    .sub-head { padding: 18px 20px 8px; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .del-ic { border: none; background: transparent; color: var(--danger); padding: 6px; cursor: pointer; }
+    .chk-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); margin: 8px 0 14px; }
     .full { width: 100%; }
   `,
 })
@@ -570,6 +367,13 @@ export class BackupPageComponent implements OnInit {
   readonly selectedFileBytes = signal<Uint8Array | null>(null);
   private readonly localBusy = signal(false);
 
+  readonly totalSizeLabel = computed(() => {
+    const latest = this.history().find((h) => h.status === 'success');
+    if (latest) return formatBytes(latest.sizeBytes);
+    const estBytes = this.store.messages().reduce((s, m) => s + m.body.length + 120, 0);
+    return formatBytes(estBytes);
+  });
+
   readonly isBusy = computed(() => {
     const bp = this.backupOrchestrator.phase();
     const rp = this.restoreOrchestrator.phase();
@@ -582,9 +386,7 @@ export class BackupPageComponent implements OnInit {
 
   readonly activeProgress = computed(() => {
     const bp = this.backupOrchestrator.phase();
-    if (bp !== 'idle' && bp !== 'done' && bp !== 'error') {
-      return this.backupOrchestrator.progress();
-    }
+    if (bp !== 'idle' && bp !== 'done' && bp !== 'error') return this.backupOrchestrator.progress();
     return this.restoreOrchestrator.progress();
   });
 
@@ -604,9 +406,7 @@ export class BackupPageComponent implements OnInit {
     try {
       const connected = await this.backupOrchestrator.isConnected();
       this.driveConnected.set(connected);
-      if (connected) {
-        this.accountEmail.set(await this.backupOrchestrator.getConnectedAccountEmail());
-      }
+      if (connected) this.accountEmail.set(await this.backupOrchestrator.getConnectedAccountEmail());
     } catch {
       this.driveConnected.set(false);
     }
@@ -614,24 +414,19 @@ export class BackupPageComponent implements OnInit {
     if (this.db.status() === 'ready') {
       try {
         this.frequency.set(
-          await this.settingsRepo.getPreference<'manual' | 'daily' | 'weekly'>(
-            PREF_BACKUP_FREQ,
-            'daily'
-          )
+          await this.settingsRepo.getPreference<'manual' | 'daily' | 'weekly'>(PREF_BACKUP_FREQ, 'daily')
         );
         this.wifiOnly.set(await this.settingsRepo.getPreference<boolean>(PREF_BACKUP_WIFI, true));
         await this.reloadHistory();
       } catch {
-        // Keep defaults if settings table is not yet available.
+        // Ignore if table unavailable.
       }
-    } else {
-      this.history.set(this.store.backupHistory());
     }
   }
 
   private async reloadHistory(): Promise<void> {
     if (this.db.status() !== 'ready') return;
-    const rows = await this.settingsRepo.getBackupHistory(30);
+    const rows = await this.settingsRepo.getBackupHistory(20);
     this.history.set(
       rows.map((r) => ({
         id: r.id,
@@ -647,27 +442,16 @@ export class BackupPageComponent implements OnInit {
     );
   }
 
-  relative(ts: number): string {
-    return formatRelativeTime(ts);
-  }
-
   bytes(size: number): string {
     return formatBytes(size);
   }
 
   modalTitle(modal: NonNullable<BackupModal>): string {
-    switch (modal) {
-      case 'connect':
-        return 'Connect Google Drive';
-      case 'drive-backup':
-        return 'Encrypted Drive Backup';
-      case 'local-export':
-        return 'Export Encrypted Backup';
-      case 'drive-restore':
-        return 'Restore from Drive';
-      case 'local-import':
-        return 'Import Encrypted Backup';
-    }
+    if (modal === 'connect') return 'Connect Google Drive';
+    if (modal === 'drive-backup') return 'Encrypted Drive Backup';
+    if (modal === 'local-export') return 'Export Encrypted Backup';
+    if (modal === 'drive-restore') return 'Restore from Drive';
+    return 'Import Encrypted Backup';
   }
 
   openModal(modal: NonNullable<BackupModal>): void {
@@ -684,6 +468,10 @@ export class BackupPageComponent implements OnInit {
     this.passphraseConfirm.set('');
   }
 
+  openLocalHint(): void {
+    this.toast.show('Tap "Import encrypted file (.enc)" below or connect Drive', 'info');
+  }
+
   async connectDrive(): Promise<void> {
     const token = this.tokenInput().trim();
     if (!token) {
@@ -695,7 +483,7 @@ export class BackupPageComponent implements OnInit {
       this.driveConnected.set(true);
       this.accountEmail.set(this.emailInput().trim() || null);
       this.closeModal();
-      this.toast.show('Google Drive connected securely', 'success');
+      this.toast.show('Google Drive connected', 'success');
       await this.loadCloudBackups();
     } catch {
       this.toast.show('Could not store token in SecureStorage', 'warning');
@@ -710,21 +498,17 @@ export class BackupPageComponent implements OnInit {
     this.toast.show('Google Drive disconnected', 'info');
   }
 
-  async setFrequency(freq: 'manual' | 'daily' | 'weekly'): Promise<void> {
-    this.frequency.set(freq);
-    this.store.backupFrequency.set(freq);
-    if (this.db.status() === 'ready') {
-      await this.settingsRepo.setPreference(PREF_BACKUP_FREQ, freq);
-    }
+  async cycleFrequency(): Promise<void> {
+    const order: readonly ('manual' | 'daily' | 'weekly')[] = ['daily', 'weekly', 'manual'];
+    const next = order[(order.indexOf(this.frequency()) + 1) % order.length];
+    this.frequency.set(next);
+    if (this.db.status() === 'ready') await this.settingsRepo.setPreference(PREF_BACKUP_FREQ, next);
   }
 
   async toggleWifiOnly(): Promise<void> {
     const next = !this.wifiOnly();
     this.wifiOnly.set(next);
-    this.store.backupWifiOnly.set(next);
-    if (this.db.status() === 'ready') {
-      await this.settingsRepo.setPreference(PREF_BACKUP_WIFI, next);
-    }
+    if (this.db.status() === 'ready') await this.settingsRepo.setPreference(PREF_BACKUP_WIFI, next);
   }
 
   async executeDriveBackup(): Promise<void> {
@@ -735,7 +519,6 @@ export class BackupPageComponent implements OnInit {
       this.closeModal();
       return;
     }
-
     this.closeModal();
     this.lastError.set(null);
     const res = await this.backupOrchestrator.runBackup({
@@ -744,16 +527,11 @@ export class BackupPageComponent implements OnInit {
       wifiOnly: this.wifiOnly(),
     });
     await this.reloadHistory();
-
     if (res.status === 'success') {
-      this.toast.show(
-        `Backed up ${res.messageCount} messages (${this.bytes(res.encryptedSizeBytes)})`,
-        'success'
-      );
+      this.toast.show(`Backed up ${res.messageCount} messages`, 'success');
       await this.loadCloudBackups();
     } else {
-      this.lastError.set(res.errorMessage ?? 'Encrypted backup failed.');
-      this.toast.show(res.errorMessage ?? 'Backup failed', 'warning');
+      this.lastError.set(res.errorMessage ?? 'Backup failed.');
     }
   }
 
@@ -765,7 +543,6 @@ export class BackupPageComponent implements OnInit {
       this.closeModal();
       return;
     }
-
     this.closeModal();
     this.localBusy.set(true);
     this.lastError.set(null);
@@ -809,14 +586,9 @@ export class BackupPageComponent implements OnInit {
         completed_at: Date.now(),
       });
       await this.reloadHistory();
-      this.toast.show(
-        `Exported ${payload.data.messages.length} encrypted messages`,
-        'success'
-      );
+      this.toast.show(`Exported ${payload.data.messages.length} encrypted messages`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Local export failed.';
-      this.lastError.set(msg);
-      this.toast.show(msg, 'warning');
+      this.lastError.set(err instanceof Error ? err.message : 'Local export failed.');
     } finally {
       this.localBusy.set(false);
     }
@@ -830,7 +602,7 @@ export class BackupPageComponent implements OnInit {
         return true;
       }
     } catch {
-      // Fall back to anchor download if share sheet is cancelled or unavailable.
+      // Fallback to download.
     }
     return false;
   }
@@ -838,12 +610,9 @@ export class BackupPageComponent implements OnInit {
   async loadCloudBackups(): Promise<void> {
     this.lastError.set(null);
     try {
-      const list = await this.restoreOrchestrator.listAvailableBackups();
-      this.cloudBackups.set(list);
+      this.cloudBackups.set(await this.restoreOrchestrator.listAvailableBackups());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not list Drive backups.';
-      this.lastError.set(msg);
-      this.toast.show(msg, 'warning');
+      this.lastError.set(err instanceof Error ? err.message : 'Could not list Drive backups.');
     }
   }
 
@@ -859,12 +628,6 @@ export class BackupPageComponent implements OnInit {
       this.toast.show('Enter your backup passphrase', 'warning');
       return;
     }
-    if (this.db.status() !== 'ready') {
-      this.lastError.set('Local SQLite database is only available on the Android device.');
-      this.closeModal();
-      return;
-    }
-
     this.closeModal();
     this.lastError.set(null);
     this.lastSummary.set(null);
@@ -878,9 +641,7 @@ export class BackupPageComponent implements OnInit {
       await this.smsSync.hydrateStoreFromDatabase();
       this.toast.show(`Restored ${summary.insertedMessages} messages`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Restore failed.';
-      this.lastError.set(msg);
-      this.toast.show(msg, 'warning');
+      this.lastError.set(err instanceof Error ? err.message : 'Restore failed.');
     }
   }
 
@@ -889,9 +650,8 @@ export class BackupPageComponent implements OnInit {
       await this.restoreOrchestrator.deleteCloudBackup(fileId);
       this.cloudBackups.update((list) => list.filter((f) => f.fileId !== fileId));
       this.toast.show('Cloud backup deleted', 'info');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Delete failed.';
-      this.toast.show(msg, 'warning');
+    } catch {
+      this.toast.show('Delete failed', 'warning');
     }
   }
 
@@ -900,10 +660,8 @@ export class BackupPageComponent implements OnInit {
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
-
-    const bytes = new Uint8Array(await file.arrayBuffer());
     this.selectedFileName.set(file.name);
-    this.selectedFileBytes.set(bytes);
+    this.selectedFileBytes.set(new Uint8Array(await file.arrayBuffer()));
     this.restoreSystemSms.set(this.store.isDefaultSmsApp());
     this.openModal('local-import');
   }
@@ -915,12 +673,6 @@ export class BackupPageComponent implements OnInit {
       this.toast.show('Enter your backup passphrase', 'warning');
       return;
     }
-    if (this.db.status() !== 'ready') {
-      this.lastError.set('Local SQLite database is only available on the Android device.');
-      this.closeModal();
-      return;
-    }
-
     this.closeModal();
     this.lastError.set(null);
     this.lastSummary.set(null);
@@ -934,9 +686,7 @@ export class BackupPageComponent implements OnInit {
       await this.smsSync.hydrateStoreFromDatabase();
       this.toast.show(`Imported ${summary.insertedMessages} messages`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Import failed.';
-      this.lastError.set(msg);
-      this.toast.show(msg, 'warning');
+      this.lastError.set(err instanceof Error ? err.message : 'Import failed.');
     }
   }
 
@@ -944,7 +694,7 @@ export class BackupPageComponent implements OnInit {
     const p1 = this.passphrase();
     const p2 = this.passphraseConfirm();
     if (p1.length < 8) {
-      this.toast.show('Use at least 8 characters for the passphrase', 'warning');
+      this.toast.show('Use at least 8 characters', 'warning');
       return null;
     }
     if (p1 !== p2) {

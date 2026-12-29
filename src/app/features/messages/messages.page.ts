@@ -1,0 +1,813 @@
+import { Component, computed, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Router, RouterLink } from '@angular/router';
+import { Capacitor } from '@capacitor/core';
+import {
+  LucideArchive,
+  LucideBan,
+  LucideCheckCheck,
+  LucideCreditCard,
+  LucideEllipsisVertical,
+  LucideKeyRound,
+  LucideRefreshCw,
+  LucideSearch,
+  LucideSend,
+  LucideSettings,
+  LucideSquarePen,
+  LucideStar,
+  LucideX,
+} from '@lucide/angular';
+import { CategoryId } from '../../core/models/category.model';
+import { ConversationItem, ReminderItem } from '../../core/models/sms.model';
+import { SMS_SENDER_PLUGIN } from '../../core/native/native-plugins';
+import { HapticsService } from '../../core/services/haptics.service';
+import { SmsSyncService } from '../../core/services/sms-sync.service';
+import { SyntheticDataService } from '../../core/services/synthetic-data.service';
+import { ToastService } from '../../core/services/toast.service';
+import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
+
+type MessageTab = 'personal' | 'transactions' | 'promotions' | 'starred' | 'otp';
+
+const PERSONAL_CATS = new Set<CategoryId>(['personal', 'unknown', 'business']);
+const TX_CATS = new Set<CategoryId>(['transactions', 'banking', 'bills', 'otp', 'travel']);
+const PROMO_CATS = new Set<CategoryId>(['promotions', 'offers', 'spam']);
+
+@Component({
+  selector: 'app-messages-page',
+  standalone: true,
+  imports: [
+    FormsModule,
+    RouterLink,
+    LucideSearch,
+    LucideEllipsisVertical,
+    LucideCreditCard,
+    LucideSquarePen,
+    LucideCheckCheck,
+    LucideRefreshCw,
+    LucideArchive,
+    LucideBan,
+    LucideKeyRound,
+    LucideSettings,
+    LucideStar,
+    LucideSend,
+    LucideX,
+  ],
+  template: `
+    <div class="midnight-shell">
+      <div class="top-aura" aria-hidden="true"></div>
+
+      <header class="msg-header">
+        <h1>{{ showArchived() ? 'Archived' : 'Messages' }}</h1>
+        <div class="header-icons">
+          @if (showArchived()) {
+            <button type="button" class="hdr-btn" aria-label="Back to messages" (click)="showArchived.set(false)">
+              <svg lucideX [size]="22"></svg>
+            </button>
+          } @else {
+            <a class="hdr-btn" routerLink="/search" aria-label="Search messages">
+              <svg lucideSearch [size]="22" [strokeWidth]="1.9"></svg>
+            </a>
+          }
+          <button
+            type="button"
+            class="hdr-btn"
+            aria-label="More options"
+            (click)="menuOpen.set(!menuOpen())"
+          >
+            <svg lucideEllipsisVertical [size]="22" [strokeWidth]="1.9"></svg>
+          </button>
+        </div>
+      </header>
+
+      @if (menuOpen()) {
+        <div class="menu-backdrop" (click)="menuOpen.set(false)" role="presentation"></div>
+        <div class="overflow-menu" role="menu">
+          <button type="button" class="menu-item" (click)="toggleUnreadOnly()">
+            <svg lucideStar [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">Unread only</span>
+            <span class="check-box" [class.checked]="unreadOnly()">{{ unreadOnly() ? '✓' : '' }}</span>
+          </button>
+          <button type="button" class="menu-item" (click)="markAllRead()">
+            <svg lucideCheckCheck [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">Mark All As Read</span>
+          </button>
+          <button type="button" class="menu-item" (click)="refreshMessages()">
+            <svg lucideRefreshCw [size]="18" class="menu-ic" [class.spin]="smsSync.isSyncing()"></svg>
+            <span class="menu-label">Refresh Messages</span>
+          </button>
+          <button type="button" class="menu-item" (click)="toggleArchiveView()">
+            <svg lucideArchive [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">{{ showArchived() ? 'All Messages' : 'Archive' }}</span>
+          </button>
+          <a class="menu-item" routerLink="/spam" (click)="menuOpen.set(false)">
+            <svg lucideBan [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">Blocked</span>
+          </a>
+          <a class="menu-item" routerLink="/otp" (click)="menuOpen.set(false)">
+            <svg lucideKeyRound [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">OTP Manager</span>
+          </a>
+          <a class="menu-item" routerLink="/settings" (click)="menuOpen.set(false)">
+            <svg lucideSettings [size]="18" class="menu-ic"></svg>
+            <span class="menu-label">Settings</span>
+          </a>
+        </div>
+      }
+
+      @if (!showArchived()) {
+        <nav class="pill-bar" aria-label="Message categories">
+          @for (tab of tabs; track tab.id) {
+            <button
+              type="button"
+              class="pill-tab"
+              [class.active]="activeTab() === tab.id"
+              (click)="selectTab(tab.id)"
+            >
+              <span>{{ tab.label }}</span>
+              @if (hasUnreadDot(tab.id)) {
+                <span class="unread-dot" aria-hidden="true"></span>
+              }
+            </button>
+          }
+        </nav>
+      }
+
+      @if (store.dataSource() === 'device' && store.readSmsPermission() !== 'granted') {
+        <div class="perm-strip">
+          <div class="perm-text">
+            <strong>Allow SMS access</strong>
+            <span>Tap to read &amp; organize your messages offline.</span>
+          </div>
+          <div class="perm-btns">
+            <button type="button" class="solid-pill" (click)="grantAndSync()">Grant &amp; Sync</button>
+            <button type="button" class="outline-pill" (click)="setDefaultSms()">Default App</button>
+          </div>
+        </div>
+      } @else if (smsSync.isSyncing() && visibleConversations().length === 0) {
+        <div class="perm-strip">
+          <div class="perm-text">
+            <strong>Organizing messages…</strong>
+            <span>{{ smsSync.importedCount() }} SMS processed offline on device.</span>
+          </div>
+        </div>
+      }
+
+      @if (!showArchived() && upcomingBill(); as bill) {
+        @if (activeTab() === 'personal' || activeTab() === 'transactions') {
+          <section class="bill-banner" aria-label="Upcoming bill reminder">
+            <div class="bill-top">
+              <div class="bill-id">
+                <svg lucideCreditCard [size]="18" class="bill-icon"></svg>
+                <div>
+                  <div class="bill-title">{{ bill.title }}</div>
+                  <div class="bill-sub">{{ bill.linkedSender || bill.description }}</div>
+                </div>
+              </div>
+              <span class="bill-date">{{ shortDate(bill.dueAtMs) }}</span>
+            </div>
+            <div class="bill-bottom">
+              <div>
+                <div class="bill-lbl">Bill Amount</div>
+                <div class="bill-amt">{{ inr(bill.amountMinor ?? 0) }}</div>
+              </div>
+              <button type="button" class="outline-pill pay-btn" (click)="payBill(bill)">
+                Pay now
+              </button>
+            </div>
+          </section>
+        }
+      }
+
+      @if (activeTab() === 'starred' && !showArchived()) {
+        @if (starredMessages().length === 0) {
+          <div class="empty-minimal">
+            <svg width="110" height="110" viewBox="0 0 110 110" fill="none" aria-hidden="true">
+              <circle cx="55" cy="55" r="46" stroke="rgba(116,133,199,0.18)" stroke-width="1.5" />
+              <circle cx="55" cy="55" r="34" stroke="rgba(116,133,199,0.28)" stroke-width="1.5" />
+              <path
+                d="M55 31L61.7 46.2L78 47.9L65.7 59.1L69.2 75L55 66.8L40.8 75L44.3 59.1L32 47.9L48.3 46.2L55 31Z"
+                fill="rgba(116,133,199,0.22)"
+                stroke="#7485c7"
+                stroke-width="2.2"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <p class="empty-msg">
+              You have not starred any SMS yet. Open a conversation and tap the star icon on any message.
+            </p>
+          </div>
+        } @else {
+          <div class="flat-list">
+            @for (msg of starredMessages(); track msg.id) {
+              <a class="flat-row" [routerLink]="['/conversations', msg.conversationId]">
+                <div class="avatar">{{ msg.address.slice(0, 1).toUpperCase() }}</div>
+                <div class="row-content">
+                  <div class="row-top">
+                    <span class="row-title">{{ msg.address }}</span>
+                    <span class="row-time">{{ formatMsgTime(msg.timestampMs) }}</span>
+                  </div>
+                  <div class="row-bottom">
+                    <span class="row-preview">{{ msg.body }}</span>
+                    <svg lucideStar [size]="14" class="starred-ic"></svg>
+                  </div>
+                </div>
+              </a>
+            }
+          </div>
+        }
+      } @else if (visibleConversations().length === 0) {
+        <div class="empty-minimal">
+          <svg width="88" height="88" viewBox="0 0 88 88" fill="none" aria-hidden="true">
+            <circle cx="44" cy="44" r="36" fill="rgba(116,133,199,0.12)" />
+            <rect x="26" y="31" width="36" height="26" rx="6" stroke="#7485c7" stroke-width="2.2" />
+            <path d="M29 36L44 46L59 36" stroke="#7485c7" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+          <p class="empty-msg">No messages in this section yet.</p>
+        </div>
+      } @else {
+        <div class="flat-list">
+          @for (conv of pagedConversations(); track conv.id) {
+            <a class="flat-row" [routerLink]="['/conversations', conv.id]">
+              <div class="avatar" [style.background]="conv.avatarColor">
+                {{ conv.initials.slice(0, 1) }}
+              </div>
+              <div class="row-content">
+                <div class="row-top">
+                  <span class="row-title" [class.unread]="conv.unreadCount > 0">
+                    {{ conv.displayName }}
+                  </span>
+                  <span class="row-time" [class.unread]="conv.unreadCount > 0">
+                    {{ formatMsgTime(conv.lastMessageAt) }}
+                  </span>
+                </div>
+                <div class="row-bottom">
+                  <span class="row-preview" [class.unread]="conv.unreadCount > 0">
+                    {{ conv.lastMessagePreview }}
+                  </span>
+                  @if (conv.unreadCount > 0) {
+                    <span class="unread-badge">{{ conv.unreadCount > 99 ? '99+' : conv.unreadCount }}</span>
+                  }
+                </div>
+              </div>
+            </a>
+          }
+        </div>
+        @if (visibleConversations().length > pageLimit()) {
+          <div class="load-more-wrap">
+            <button type="button" class="outline-pill" (click)="pageLimit.set(pageLimit() + 60)">
+              Load more ({{ visibleConversations().length - pageLimit() }} left)
+            </button>
+          </div>
+        }
+      }
+
+      <button type="button" class="fab-btn" aria-label="New message" (click)="composeOpen.set(true)">
+        <svg lucideSquarePen [size]="23" [strokeWidth]="2"></svg>
+      </button>
+
+      @if (composeOpen()) {
+        <div class="sheet-backdrop" (click)="composeOpen.set(false)" role="presentation">
+          <div
+            class="sheet-panel"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="composeOpen.set(false)"
+            role="dialog"
+            aria-label="New SMS"
+          >
+            <div class="sheet-header">
+              <h2>New message</h2>
+              <button type="button" class="icon-btn" aria-label="Close" (click)="composeOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <div class="field">
+              <label for="composeTo">Recipient number</label>
+              <input
+                id="composeTo"
+                type="tel"
+                placeholder="+91 98765 43210"
+                [ngModel]="composeTo()"
+                (ngModelChange)="composeTo.set($event)"
+              />
+            </div>
+            <div class="field">
+              <label for="composeBody">Message</label>
+              <textarea
+                id="composeBody"
+                rows="3"
+                placeholder="Type your SMS..."
+                [ngModel]="composeBody()"
+                (ngModelChange)="composeBody.set($event)"
+              ></textarea>
+            </div>
+            <button type="button" class="btn-primary full-btn" (click)="sendNewSms()">
+              <svg lucideSend [size]="16"></svg>
+              Send SMS
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  `,
+  styles: `
+    .midnight-shell {
+      position: relative;
+      min-height: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      padding: calc(var(--safe-top) + 12px) 0 calc(var(--bottom-nav-height) + var(--safe-bottom) + 84px);
+      background: var(--bg-app);
+      color: var(--text-primary);
+    }
+    .top-aura {
+      position: absolute;
+      inset-inline: 0;
+      top: 0;
+      height: 170px;
+      background: var(--bg-aura);
+      pointer-events: none;
+    }
+    .msg-header {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 16px 14px;
+    }
+    .msg-header h1 {
+      margin: 0;
+      font-size: 30px;
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+    .header-icons {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .hdr-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .menu-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 55;
+    }
+    .overflow-menu {
+      position: fixed;
+      top: calc(var(--safe-top) + 54px);
+      right: 12px;
+      z-index: 60;
+      width: 242px;
+      padding: 6px 0;
+      border-radius: 6px;
+      background: #2b2c30;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+    }
+    :host-context([data-theme='light']) .overflow-menu {
+      background: #ffffff;
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    }
+    .menu-item {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      width: 100%;
+      min-height: 48px;
+      padding: 0 18px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 15px;
+      text-align: left;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .menu-item:active { background: rgba(255, 255, 255, 0.08); }
+    .menu-ic { color: var(--text-secondary); flex-shrink: 0; }
+    .menu-label { flex: 1; }
+    .check-box {
+      width: 20px;
+      height: 20px;
+      border-radius: 3px;
+      border: 1.8px solid var(--text-secondary);
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .check-box.checked {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .pill-bar {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      gap: 8px;
+      padding: 0 14px 12px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .pill-bar::-webkit-scrollbar { display: none; }
+    .pill-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 36px;
+      padding: 0 16px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-strong);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .pill-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .unread-dot {
+      position: absolute;
+      top: 5px;
+      right: 7px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #f06d6d;
+    }
+    .perm-strip {
+      margin: 4px 14px 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--bg-banner);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .perm-text { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+    .perm-text span { color: var(--text-secondary); }
+    .perm-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    .bill-banner {
+      margin: 2px 14px 10px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      background: var(--bg-banner);
+    }
+    .bill-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .bill-id { display: flex; align-items: flex-start; gap: 10px; }
+    .bill-icon { color: var(--text-secondary); margin-top: 2px; }
+    .bill-title { font-size: 16px; font-weight: 600; color: var(--text-primary); }
+    .bill-sub { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+    .bill-date { font-size: 14px; color: var(--text-primary); white-space: nowrap; }
+    .bill-bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+    .bill-lbl { font-size: 13px; color: var(--text-primary); margin-bottom: 3px; }
+    .bill-amt { font-size: 15px; color: var(--text-secondary); font-weight: 500; }
+    .solid-pill, .outline-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 36px;
+      padding: 0 18px;
+      border-radius: 9999px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .solid-pill {
+      background: var(--accent);
+      border: 1px solid var(--accent);
+      color: #ffffff;
+    }
+    .outline-pill {
+      background: transparent;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+    }
+    .flat-list { display: flex; flex-direction: column; }
+    .flat-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 16px 0;
+      text-decoration: none;
+      color: inherit;
+      content-visibility: auto;
+      contain-intrinsic-size: 72px;
+    }
+    .flat-row:active { background: rgba(255, 255, 255, 0.04); }
+    .avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      font-size: 17px;
+      font-weight: 500;
+      flex-shrink: 0;
+      background: #2b2f5a;
+      margin-bottom: 12px;
+    }
+    .row-content {
+      flex: 1;
+      min-width: 0;
+      padding-bottom: 13px;
+      border-bottom: 1px solid var(--divider);
+    }
+    .row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 3px;
+    }
+    .row-title {
+      font-size: 16px;
+      font-weight: 400;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-title.unread { font-weight: 600; }
+    .row-time {
+      font-size: 12px;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .row-time.unread { color: var(--accent); font-weight: 500; }
+    .row-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .row-preview {
+      font-size: 14px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-preview.unread { color: var(--text-primary); opacity: 0.9; }
+    .unread-badge {
+      min-width: 21px;
+      height: 21px;
+      padding: 0 6px;
+      border-radius: 9999px;
+      background: var(--accent);
+      color: #0b0e18;
+      font-size: 12px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .starred-ic { color: var(--accent); flex-shrink: 0; }
+    .empty-minimal {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 72px 32px;
+      gap: 20px;
+    }
+    .empty-msg {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      max-width: 300px;
+    }
+    .load-more-wrap { display: flex; justify-content: center; padding: 18px 0 6px; }
+    .fab-btn {
+      position: fixed;
+      right: 18px;
+      bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + 18px);
+      z-index: 35;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: none;
+      background: var(--accent);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+    }
+    .fab-btn:active { transform: scale(0.95); }
+    .spin { animation: rotate 0.8s linear infinite; }
+    @keyframes rotate { to { transform: rotate(360deg); } }
+    .full-btn { width: 100%; }
+  `,
+})
+export class MessagesPageComponent {
+  readonly store = inject(SyntheticDataService);
+  readonly smsSync = inject(SmsSyncService);
+  private readonly sender = inject(SMS_SENDER_PLUGIN);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+  private readonly haptics = inject(HapticsService);
+
+  readonly activeTab = signal<MessageTab>('personal');
+  readonly menuOpen = signal(false);
+  readonly unreadOnly = signal(false);
+  readonly showArchived = signal(false);
+  readonly pageLimit = signal(60);
+
+  readonly composeOpen = signal(false);
+  readonly composeTo = signal('');
+  readonly composeBody = signal('');
+
+  readonly tabs: readonly { id: MessageTab; label: string }[] = [
+    { id: 'personal', label: 'Personal' },
+    { id: 'transactions', label: 'Transactions' },
+    { id: 'promotions', label: 'Promotions' },
+    { id: 'starred', label: 'Starred' },
+    { id: 'otp', label: 'OTP' },
+  ];
+
+  readonly upcomingBill = computed<ReminderItem | null>(() => {
+    const bills = this.store
+      .upcomingReminders()
+      .filter((r) => r.type === 'bill' && (r.amountMinor ?? 0) > 0);
+    return bills[0] ?? null;
+  });
+
+  readonly starredMessages = computed(() =>
+    this.store
+      .messages()
+      .filter((m) => m.isStarred)
+      .sort((a, b) => b.timestampMs - a.timestampMs)
+  );
+
+  readonly visibleConversations = computed<ConversationItem[]>(() => {
+    const archived = this.showArchived();
+    const unread = this.unreadOnly();
+    const tab = this.activeTab();
+
+    return this.store
+      .conversations()
+      .filter((c) => {
+        if (c.isBlocked) return false;
+        if (archived) return c.isArchived;
+        if (c.isArchived) return false;
+        if (unread && c.unreadCount === 0) return false;
+
+        if (tab === 'personal') return PERSONAL_CATS.has(c.primaryCategoryId);
+        if (tab === 'transactions') return TX_CATS.has(c.primaryCategoryId);
+        if (tab === 'promotions') return PROMO_CATS.has(c.primaryCategoryId);
+        if (tab === 'otp') return c.primaryCategoryId === 'otp';
+        return true;
+      })
+      .sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || b.lastMessageAt - a.lastMessageAt);
+  });
+
+  readonly pagedConversations = computed(() =>
+    this.visibleConversations().slice(0, this.pageLimit())
+  );
+
+  selectTab(tab: MessageTab): void {
+    this.activeTab.set(tab);
+    this.pageLimit.set(60);
+  }
+
+  hasUnreadDot(tab: MessageTab): boolean {
+    if (tab !== 'transactions' && tab !== 'promotions') return false;
+    const set = tab === 'transactions' ? TX_CATS : PROMO_CATS;
+    return this.store
+      .conversations()
+      .some((c) => !c.isArchived && !c.isBlocked && c.unreadCount > 0 && set.has(c.primaryCategoryId));
+  }
+
+  toggleUnreadOnly(): void {
+    this.unreadOnly.update((v) => !v);
+    this.menuOpen.set(false);
+  }
+
+  toggleArchiveView(): void {
+    this.showArchived.update((v) => !v);
+    this.menuOpen.set(false);
+  }
+
+  markAllRead(): void {
+    this.store.conversations.update((list) => list.map((c) => ({ ...c, unreadCount: 0 })));
+    this.menuOpen.set(false);
+    this.toast.show('All messages marked read', 'success');
+  }
+
+  async refreshMessages(): Promise<void> {
+    this.menuOpen.set(false);
+    if (!Capacitor.isNativePlatform()) {
+      this.toast.show('Messages refreshed', 'success');
+      return;
+    }
+    const res = await this.smsSync.requestPermissionsAndSync();
+    this.toast.show(
+      res.inserted > 0 ? `Imported ${res.inserted} new SMS` : 'Messages are up to date',
+      'success'
+    );
+  }
+
+  async grantAndSync(): Promise<void> {
+    const res = await this.smsSync.requestPermissionsAndSync();
+    if (this.store.readSmsPermission() === 'granted') {
+      this.toast.show(`Synced ${res.processed} SMS messages`, 'success');
+    } else {
+      this.toast.show('Open Settings → SMS Permissions if blocked', 'warning');
+    }
+  }
+
+  async setDefaultSms(): Promise<void> {
+    const granted = await this.smsSync.requestDefaultSmsRole();
+    this.toast.show(
+      granted ? 'SmartSMS Organizer is now default SMS app' : 'Default SMS role not granted',
+      granted ? 'success' : 'warning'
+    );
+  }
+
+  async payBill(bill: ReminderItem): Promise<void> {
+    await this.haptics.light();
+    this.toast.show(`Bill reminder: ${bill.title} (${this.inr(bill.amountMinor ?? 0)})`, 'info');
+    void this.router.navigate(['/reminders']);
+  }
+
+  async sendNewSms(): Promise<void> {
+    const to = this.composeTo().trim();
+    const body = this.composeBody().trim();
+    if (!to || !body) {
+      this.toast.show('Enter recipient and message', 'warning');
+      return;
+    }
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await this.sender.sendSms({
+          clientRequestId: `cmp_${Date.now()}`,
+          address: to,
+          body,
+        });
+        this.toast.show('SMS sent', 'success');
+        this.composeOpen.set(false);
+        this.composeTo.set('');
+        this.composeBody.set('');
+        await this.smsSync.requestPermissionsAndSync(100, 50);
+      } catch {
+        this.toast.show('Set as Default SMS App in Settings to send SMS', 'warning');
+      }
+      return;
+    }
+    this.toast.show('SMS sending works on Android device', 'info');
+    this.composeOpen.set(false);
+  }
+
+  formatMsgTime(ts: number): string {
+    const now = new Date();
+    const dt = new Date(ts);
+    const sameDay =
+      now.getFullYear() === dt.getFullYear() &&
+      now.getMonth() === dt.getMonth() &&
+      now.getDate() === dt.getDate();
+    if (sameDay) {
+      return dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
+    }
+    return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  }
+
+  shortDate(ts: number): string {
+    return formatShortDate(ts);
+  }
+
+  inr(minor: number): string {
+    return formatInrMinor(minor);
+  }
+}
