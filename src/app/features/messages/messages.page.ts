@@ -1,8 +1,18 @@
-import { Component, ElementRef, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
+import {
+  AfterViewInit,
+  Component,
+  ElementRef,
+  OnDestroy,
+  ViewChild,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
 import {
   LucideArchive,
+  LucideArrowDown,
   LucideBan,
   LucideCheckCheck,
   LucideCreditCard,
@@ -39,6 +49,7 @@ function isNumericPhoneSender(address: string): boolean {
   standalone: true,
   imports: [
     RouterLink,
+    LucideArrowDown,
     LucideSearch,
     LucideEllipsisVertical,
     LucideCreditCard,
@@ -64,6 +75,9 @@ function isNumericPhoneSender(address: string): boolean {
               <svg lucideX [size]="22"></svg>
             </button>
           } @else {
+            <button type="button" class="hdr-btn" aria-label="Scroll to bottom" (click)="scrollToBottom()">
+              <svg lucideArrowDown [size]="20" [strokeWidth]="1.9"></svg>
+            </button>
             <a class="hdr-btn" routerLink="/search" aria-label="Search messages">
               <svg lucideSearch [size]="22" [strokeWidth]="1.9"></svg>
             </a>
@@ -199,7 +213,7 @@ function isNumericPhoneSender(address: string): boolean {
         } @else {
           <div class="flat-list">
             @for (msg of starredMessages(); track msg.id) {
-              <a class="flat-row" [routerLink]="['/conversations', msg.conversationId]">
+              <a class="flat-row" [routerLink]="['/conversations', msg.conversationId]" (click)="saveScrollPosition()">
                 <div class="avatar">{{ msg.address.slice(0, 1).toUpperCase() }}</div>
                 <div class="row-content">
                   <div class="row-top">
@@ -227,7 +241,7 @@ function isNumericPhoneSender(address: string): boolean {
       } @else {
         <div class="flat-list">
           @for (conv of pagedConversations(); track conv.id) {
-            <a class="flat-row" [routerLink]="['/conversations', conv.id]">
+            <a class="flat-row" [routerLink]="['/conversations', conv.id]" (click)="saveScrollPosition()">
               <div class="avatar" [style.background]="conv.avatarColor">
                 {{ conv.initials.slice(0, 1) }}
               </div>
@@ -593,7 +607,7 @@ function isNumericPhoneSender(address: string): boolean {
     @keyframes rotate { to { transform: rotate(360deg); } }
   `,
 })
-export class MessagesPageComponent implements OnDestroy {
+export class MessagesPageComponent implements AfterViewInit, OnDestroy {
   readonly store = inject(SyntheticDataService);
   readonly smsSync = inject(SmsSyncService);
   private readonly router = inject(Router);
@@ -622,11 +636,54 @@ export class MessagesPageComponent implements OnDestroy {
   readonly menuOpen = signal(false);
   readonly unreadOnly = signal(false);
   readonly showArchived = signal(false);
-  readonly pageLimit = signal(60);
+  readonly pageLimit = signal(this.store.messagesPageLimitByTab[this.activeTab()] ?? 60);
+
+  ngAfterViewInit(): void {
+    this.restoreScrollPosition(this.activeTab());
+  }
 
   ngOnDestroy(): void {
+    this.saveScrollPosition();
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
+  }
+
+  saveScrollPosition(): void {
+    const tab = this.activeTab();
+    const vp = this.getViewport();
+    if (vp) {
+      this.store.messagesScrollByTab[tab] = vp.scrollTop;
+    }
+    this.store.messagesPageLimitByTab[tab] = this.pageLimit();
+  }
+
+  private restoreScrollPosition(tab: MessageTab): void {
+    const savedTop = this.store.messagesScrollByTab[tab] ?? 0;
+    if (savedTop <= 0) return;
+    const apply = () => {
+      const vp = this.getViewport();
+      if (vp) vp.scrollTop = savedTop;
+    };
+    requestAnimationFrame(() => requestAnimationFrame(apply));
+    setTimeout(apply, 120);
+  }
+
+  private getViewport(): HTMLElement | null {
+    return typeof document !== 'undefined' ? document.querySelector('.app-viewport') : null;
+  }
+
+  scrollToBottom(): void {
+    const total = this.visibleConversations().length;
+    if (this.pageLimit() < total) {
+      this.pageLimit.set(total);
+      this.store.messagesPageLimitByTab[this.activeTab()] = total;
+    }
+    requestAnimationFrame(() => {
+      const vp = this.getViewport();
+      if (vp) {
+        vp.scrollTo({ top: vp.scrollHeight, behavior: 'smooth' });
+      }
+    });
   }
 
   readonly tabs: readonly { id: MessageTab; label: string }[] = [
@@ -683,14 +740,21 @@ export class MessagesPageComponent implements OnDestroy {
   );
 
   selectTab(tab: MessageTab): void {
+    this.saveScrollPosition();
     this.activeTab.set(tab);
-    this.pageLimit.set(60);
+    this.pageLimit.set(this.store.messagesPageLimitByTab[tab] ?? 60);
+    const savedTop = this.store.messagesScrollByTab[tab] ?? 0;
+    requestAnimationFrame(() => {
+      const vp = this.getViewport();
+      if (vp) vp.scrollTop = savedTop;
+    });
   }
 
   loadMore(): void {
     const total = this.visibleConversations().length;
     if (this.pageLimit() < total) {
       this.pageLimit.update((n) => Math.min(total, n + 60));
+      this.store.messagesPageLimitByTab[this.activeTab()] = this.pageLimit();
     }
   }
 
@@ -712,9 +776,9 @@ export class MessagesPageComponent implements OnDestroy {
     this.menuOpen.set(false);
   }
 
-  markAllRead(): void {
-    this.store.conversations.update((list) => list.map((c) => ({ ...c, unreadCount: 0 })));
+  async markAllRead(): Promise<void> {
     this.menuOpen.set(false);
+    await this.smsSync.markAllConversationsRead();
     this.toast.show('All messages marked read', 'success');
   }
 
@@ -724,7 +788,7 @@ export class MessagesPageComponent implements OnDestroy {
       this.toast.show('Messages refreshed', 'success');
       return;
     }
-    const res = await this.smsSync.requestPermissionsAndSync();
+    const res = await this.smsSync.requestPermissionsAndSync(10000, 250, true);
     this.toast.show(
       res.inserted > 0 ? `Imported ${res.inserted} new SMS` : 'Messages are up to date',
       'success'

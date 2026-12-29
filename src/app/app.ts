@@ -49,8 +49,12 @@ export class App implements OnInit, OnDestroy {
     this.navSub = this.router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe((e) => {
-        this.hideBottomNav.set(shouldHideNav(e.urlAfterRedirects));
-        this.appViewport?.nativeElement.scrollTo({ top: 0, behavior: 'auto' });
+        const dest = e.urlAfterRedirects;
+        this.hideBottomNav.set(shouldHideNav(dest));
+        // Keep saved scroll position when returning to the main Messages list.
+        if (!dest.startsWith('/messages')) {
+          this.appViewport?.nativeElement.scrollTo({ top: 0, behavior: 'auto' });
+        }
       });
     void this.initialize();
   }

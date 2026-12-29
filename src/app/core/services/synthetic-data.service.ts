@@ -59,6 +59,8 @@ export class SyntheticDataService {
   readonly showQuickReplies = signal(true);
   readonly swipeAction = signal<'tab_change' | 'archive_read'>('tab_change');
   readonly activeMessagesTab = signal<'personal' | 'transactions' | 'promotions' | 'starred' | 'otp'>('personal');
+  readonly messagesScrollByTab: Record<string, number> = {};
+  readonly messagesPageLimitByTab: Record<string, number> = {};
 
   clearForDeviceMode(): void {
     this.dataSource.set('device');
@@ -196,6 +198,11 @@ export class SyntheticDataService {
     this.messages.update((list) =>
       list.map((m) => (m.conversationId === conversationId ? { ...m, isRead: true } : m))
     );
+  }
+
+  markAllRead(): void {
+    this.conversations.update((list) => list.map((c) => ({ ...c, unreadCount: 0 })));
+    this.messages.update((list) => list.map((m) => (m.isRead ? m : { ...m, isRead: true })));
   }
 
   deleteConversation(conversationId: number): void {

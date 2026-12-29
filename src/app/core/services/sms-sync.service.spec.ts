@@ -124,4 +124,32 @@ describe('SmsSyncService', () => {
     expect(resolvedId).not.toBeNull();
     expect(resolvedId).toBeGreaterThan(0);
   });
+
+  it('persists conversation read state in SQLite so sync does not flip it back to unread', async () => {
+    await sync.handleIncomingEvent(
+      {
+        address: '+919800000456',
+        body: 'Test unread message',
+        timestampMs: 1_766_903_000_000,
+        isDefaultHandler: false,
+      },
+      false
+    );
+
+    const convId = await sync.resolveNotificationConversationId({ sender: '+919800000456' });
+    expect(convId).not.toBeNull();
+
+    await sync.markConversationRead(convId!);
+    const rows = await db.query<{ is_read: number }>(
+      'SELECT is_read FROM sms_messages WHERE conversation_id = ?',
+      [convId!]
+    );
+    expect(rows.every((r) => r.is_read === 1)).toBe(true);
+
+    const convRows = await db.query<{ unread_count: number }>(
+      'SELECT unread_count FROM conversations WHERE id = ?',
+      [convId!]
+    );
+    expect(convRows[0]?.unread_count).toBe(0);
+  });
 });

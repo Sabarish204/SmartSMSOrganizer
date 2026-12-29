@@ -14,6 +14,7 @@ import { Clipboard } from '@capacitor/clipboard';
 import { Capacitor } from '@capacitor/core';
 import {
   LucideArchive,
+  LucideArrowDown,
   LucideArrowLeft,
   LucideBan,
   LucideBell,
@@ -71,6 +72,7 @@ const QUICK_REPLIES = [
   imports: [
     FormsModule,
     RouterLink,
+    LucideArrowDown,
     LucideArrowLeft,
     LucidePin,
     LucideBan,
@@ -196,7 +198,7 @@ const QUICK_REPLIES = [
         </div>
       }
 
-      <div #messagesScroll class="messages-scroll">
+      <div #messagesScroll class="messages-scroll" (scroll)="onMessagesScroll()">
         @for (group of groupedMessages(); track group.dateKey) {
           <div class="date-pill" role="separator">{{ group.label }}</div>
           @for (msg of group.messages; track msg.id) {
@@ -259,6 +261,17 @@ const QUICK_REPLIES = [
           }
         }
       </div>
+
+      @if (showScrollDown()) {
+        <button
+          type="button"
+          class="anchor-down-btn"
+          aria-label="Scroll to latest message"
+          (click)="scrollToBottom(true)"
+        >
+          <svg lucideArrowDown [size]="19" [strokeWidth]="2.1"></svg>
+        </button>
+      }
 
       @if (conversation(); as conv) {
         <footer class="composer-dock">
@@ -464,6 +477,7 @@ const QUICK_REPLIES = [
     .starred { color: var(--cat-reminders); fill: var(--cat-reminders); }
     .sel-check { width: 22px; height: 22px; border-radius: 6px; border: 1.8px solid var(--text-secondary); display: grid; place-items: center; flex-shrink: 0; }
     .sel-check.checked { background: var(--accent); border-color: var(--accent); color: #0b0e18; }
+    .anchor-down-btn { position: absolute; right: 16px; bottom: calc(108px + var(--safe-bottom)); z-index: 25; width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(116,133,199,.45); background: #232736; color: #e8eefc; display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0,0,0,.5); cursor: pointer; }
     .composer-dock { flex-shrink: 0; background: #141519; border-top: 1px solid var(--divider); padding-bottom: var(--safe-bottom); }
     .quick-row { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 8px 12px 2px; }
     .quick-row::-webkit-scrollbar { display: none; }
@@ -513,6 +527,7 @@ export class ConversationPageComponent implements OnInit {
   readonly menuOpen = signal(false);
   readonly moveCatOpen = signal(false);
   readonly showQuickReplies = signal(true);
+  readonly showScrollDown = signal(false);
 
   readonly contactSheetOpen = signal(false);
   readonly contactQuery = signal('');
@@ -573,10 +588,17 @@ export class ConversationPageComponent implements OnInit {
     const conv = this.conversation();
     if (conv) {
       this.selectedSim.set(conv.defaultSimSlot);
-      this.store.markConversationRead(conv.id);
+      void this.smsSync.markConversationRead(conv.id);
     }
     void this.loadSims();
     this.scrollToBottom();
+  }
+
+  onMessagesScroll(): void {
+    const el = this.messagesScroll?.nativeElement;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    this.showScrollDown.set(distanceFromBottom > 120);
   }
 
   startLongPress(msg: SmsMessageItem): void {
@@ -965,10 +987,16 @@ export class ConversationPageComponent implements OnInit {
     }
   }
 
-  private scrollToBottom(): void {
+  scrollToBottom(smooth = false): void {
     setTimeout(() => {
       const el = this.messagesScroll?.nativeElement;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (!el) return;
+      if (smooth && typeof el.scrollTo === 'function') {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      this.showScrollDown.set(false);
     }, 60);
   }
 }

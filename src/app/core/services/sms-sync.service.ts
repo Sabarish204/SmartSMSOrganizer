@@ -82,6 +82,7 @@ export class SmsSyncService {
   private readonly smsRole = inject(SMS_ROLE_PLUGIN);
 
   readonly isSyncing = signal(false);
+  readonly showSyncBanner = signal(false);
   readonly lastSyncAt = signal<number | null>(null);
   readonly lastError = signal<string | null>(null);
   readonly importedCount = signal(0);
@@ -89,11 +90,27 @@ export class SmsSyncService {
   readonly syncLabel = signal('Syncing messages…');
   private listenerHandle: PluginListenerHandle | null = null;
   private lastResumeRefreshAt = 0;
+  private readonly initialSyncFlagKey = 'smartsms.initial_sync_done_v1';
+
+  private hasCompletedInitialSync(): boolean {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(this.initialSyncFlagKey) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private markInitialSyncDone(): void {
+    try {
+      localStorage.setItem(this.initialSyncFlagKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   /**
    * Called once on native Android startup after SQLite initialization.
-   * Switches UI away from synthetic preview data, prompts runtime SMS/Contacts/Notification
-   * permissions if needed, imports existing device SMS into SQLite, and hydrates all screens.
+   * Shows the top sync banner ONLY on first-ever sync; subsequent launches sync silently.
    */
   async initializeAndSyncOnLaunch(): Promise<void> {
     if (!Capacitor.isNativePlatform()) return;
@@ -105,14 +122,19 @@ export class SmsSyncService {
       // Fresh DB may be empty on first launch.
     }
 
-    await this.requestPermissionsAndSync();
+    const showBanner = !this.hasCompletedInitialSync();
+    await this.requestPermissionsAndSync(10000, 250, showBanner);
   }
 
   /**
    * Requests SMS, Contacts, and Notification permissions, reads existing device SMS,
    * resolves contact names, persists organized records in SQLite, and refreshes UI state.
    */
-  async requestPermissionsAndSync(maxMessages = 10000, pageSize = 250): Promise<SyncResult> {
+  async requestPermissionsAndSync(
+    maxMessages = 10000,
+    pageSize = 250,
+    showBanner = true
+  ): Promise<SyncResult> {
     if (!Capacitor.isNativePlatform()) {
       return { processed: 0, inserted: 0, duplicates: 0 };
     }
@@ -162,12 +184,13 @@ export class SmsSyncService {
         return { processed: 0, inserted: 0, duplicates: 0 };
       }
 
-      const result = await this.importSystemMessages(maxMessages, pageSize);
+      const result = await this.importSystemMessages(maxMessages, pageSize, showBanner);
       const resolvedConvIds = await this.syncContactNames();
       const ranFullReclass = await this.reclassifyExistingMessagesOnce();
       if (!ranFullReclass && resolvedConvIds.length > 0) {
         await this.reclassifyConversations(resolvedConvIds);
       }
+      this.markInitialSyncDone();
       this.lastResumeRefreshAt = Date.now();
       await this.hydrateStoreFromDatabase();
       return result;
@@ -180,10 +203,10 @@ export class SmsSyncService {
   }
 
   /**
-   * Automatically refreshes recent SMS when returning to the app,
-   * rate-limited by a short cooldown to protect battery and avoid redundant work.
+   * Silently checks for recent SMS when returning to the app (no flashing top loader),
+   * rate-limited to protect battery and avoid unnecessary re-hydration.
    */
-  async refreshOnResume(minIntervalMs = 15_000): Promise<void> {
+  async refreshOnResume(minIntervalMs = 60_000): Promise<void> {
     if (!Capacitor.isNativePlatform() || this.isSyncing()) return;
     const now = Date.now();
     if (now - this.lastResumeRefreshAt < minIntervalMs) return;
@@ -195,15 +218,65 @@ export class SmsSyncService {
       if (!granted || this.db.status() !== 'ready') return;
 
       this.lastResumeRefreshAt = now;
-      await this.importSystemMessages(500, 100);
+      const result = await this.importSystemMessages(200, 100, false);
       const resolvedConvIds = await this.syncContactNames();
-      const ranFullReclass = await this.reclassifyExistingMessagesOnce();
-      if (!ranFullReclass && resolvedConvIds.length > 0) {
+      if (resolvedConvIds.length > 0) {
         await this.reclassifyConversations(resolvedConvIds);
       }
-      await this.hydrateStoreFromDatabase();
+      if (result.inserted > 0 || resolvedConvIds.length > 0) {
+        await this.hydrateStoreFromDatabase();
+      }
     } catch {
       this.logger.error('SmsSync', 'Resume refresh failed', 'SMS_RESUME_ERROR');
+    }
+  }
+
+  /**
+   * Marks a conversation as read in UI state, local SQLite, and (when Default SMS App)
+   * Android's system SMS provider so background sync never flips read threads back to unread.
+   */
+  async markConversationRead(conversationId: number): Promise<void> {
+    this.store.markConversationRead(conversationId);
+    if (this.db.status() !== 'ready') return;
+
+    try {
+      const now = Date.now();
+      await this.db.run(
+        'UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE conversation_id = ? AND is_read = 0',
+        [now, conversationId]
+      );
+      await this.convDao.recalculateStats(conversationId);
+
+      if (Capacitor.isNativePlatform() && this.store.isDefaultSmsApp()) {
+        const conv = await this.convDao.findById(conversationId);
+        if (conv?.system_thread_id) {
+          try {
+            await this.reader.markThreadRead({ threadId: conv.system_thread_id, isRead: true });
+          } catch {
+            // Non-default SMS app cannot mutate system provider; SQLite stays authoritative locally.
+          }
+        }
+      }
+    } catch {
+      // Keep UI read state applied.
+    }
+  }
+
+  /**
+   * Marks every conversation read in UI state and local SQLite permanently.
+   */
+  async markAllConversationsRead(): Promise<void> {
+    this.store.markAllRead();
+    if (this.db.status() !== 'ready') return;
+
+    try {
+      const now = Date.now();
+      await this.db.run('UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE is_read = 0', [
+        now,
+      ]);
+      await this.db.run('UPDATE conversations SET unread_count = 0, updated_at = ?', [now]);
+    } catch {
+      // Keep UI state applied.
     }
   }
 
@@ -290,9 +363,14 @@ export class SmsSyncService {
     return { processed: events.length, inserted, duplicates };
   }
 
-  async importSystemMessages(maxMessages = 10000, pageSize = 250): Promise<SyncResult> {
+  async importSystemMessages(
+    maxMessages = 10000,
+    pageSize = 250,
+    showBanner = true
+  ): Promise<SyncResult> {
     if (this.isSyncing()) return { processed: 0, inserted: 0, duplicates: 0 };
     this.isSyncing.set(true);
+    this.showSyncBanner.set(showBanner);
     this.syncLabel.set(maxMessages <= 500 ? 'Checking for new messages…' : 'Synchronizing messages…');
     this.importedCount.set(0);
     this.syncTotal.set(0);
@@ -337,7 +415,12 @@ export class SmsSyncService {
         this.importedCount.set(processed);
 
         // Hydrate early after first batch so user sees real messages immediately.
-        if (Capacitor.isNativePlatform() && processed <= pageSize && processed > 0) {
+        if (
+          Capacitor.isNativePlatform() &&
+          processed <= pageSize &&
+          processed > 0 &&
+          (showBanner || inserted > 0)
+        ) {
           await this.hydrateStoreFromDatabase();
         }
         if (batch.messages.length === 0) break;
@@ -347,6 +430,7 @@ export class SmsSyncService {
       this.logger.info('SmsSync', 'System import completed', { processed, inserted, duplicates });
     } finally {
       this.isSyncing.set(false);
+      this.showSyncBanner.set(false);
       this.syncTotal.set(0);
     }
 
@@ -425,7 +509,7 @@ export class SmsSyncService {
 
     if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
       try {
-        await this.importSystemMessages(50, 50);
+        await this.importSystemMessages(50, 50, false);
         await this.hydrateStoreFromDatabase();
         convId = await this.lookupConversationForTarget(target);
       } catch {
@@ -696,6 +780,7 @@ export class SmsSyncService {
   async reclassifyAllNonManual(): Promise<number> {
     if (!Capacitor.isNativePlatform() || this.db.status() !== 'ready') return 0;
     this.isSyncing.set(true);
+    this.showSyncBanner.set(true);
     this.syncLabel.set('Applying message rules…');
     this.syncTotal.set(0);
     this.importedCount.set(0);
@@ -709,6 +794,7 @@ export class SmsSyncService {
       return updated;
     } finally {
       this.isSyncing.set(false);
+      this.showSyncBanner.set(false);
     }
   }
 
