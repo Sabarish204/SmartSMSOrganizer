@@ -12,7 +12,6 @@ import {
 } from '@lucide/angular';
 import { HapticsService } from '../../core/services/haptics.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
-import { ToastService } from '../../core/services/toast.service';
 import { AppCardComponent } from '../../shared/components/app-card/app-card.component';
 import { EmptyStateComponent } from '../../shared/components/empty-state/empty-state.component';
 import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
@@ -131,7 +130,6 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
 })
 export class OtpPageComponent {
   readonly store = inject(SyntheticDataService);
-  private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
 
   readonly query = signal('');
@@ -160,6 +158,5 @@ export class OtpPageComponent {
       navigator.clipboard?.writeText(code).catch(() => undefined);
     }
     await this.haptics.light();
-    this.toast.show('OTP copied to clipboard', 'success');
   }
 }

@@ -84,6 +84,8 @@ export class SmsSyncService {
   readonly lastSyncAt = signal<number | null>(null);
   readonly lastError = signal<string | null>(null);
   readonly importedCount = signal(0);
+  readonly syncTotal = signal(0);
+  readonly syncLabel = signal('Syncing messages…');
   private listenerHandle: PluginListenerHandle | null = null;
   private lastResumeRefreshAt = 0;
 
@@ -290,6 +292,9 @@ export class SmsSyncService {
   async importSystemMessages(maxMessages = 10000, pageSize = 250): Promise<SyncResult> {
     if (this.isSyncing()) return { processed: 0, inserted: 0, duplicates: 0 };
     this.isSyncing.set(true);
+    this.syncLabel.set(maxMessages <= 500 ? 'Checking for new messages…' : 'Synchronizing messages…');
+    this.importedCount.set(0);
+    this.syncTotal.set(0);
 
     let processed = 0;
     let inserted = 0;
@@ -306,6 +311,9 @@ export class SmsSyncService {
 
       while (hasMore && processed < maxMessages) {
         const batch = await this.reader.getMessages({ limit: pageSize, offset });
+        if (batch.totalCount > 0) {
+          this.syncTotal.set(Math.min(batch.totalCount, maxMessages));
+        }
         for (const msg of batch.messages) {
           const outcome = await this.organizer.classifyAndIngest({
             systemSmsId: msg.systemId,
@@ -338,6 +346,7 @@ export class SmsSyncService {
       this.logger.info('SmsSync', 'System import completed', { processed, inserted, duplicates });
     } finally {
       this.isSyncing.set(false);
+      this.syncTotal.set(0);
     }
 
     return { processed, inserted, duplicates };
@@ -581,11 +590,34 @@ export class SmsSyncService {
     }
   }
 
+  /**
+   * Re-runs all enabled custom rules + built-in offline rules across every non-manual SMS
+   * in SQLite and refreshes the in-memory store. Shows the top sync bar while running.
+   */
+  async reclassifyAllNonManual(): Promise<number> {
+    if (!Capacitor.isNativePlatform() || this.db.status() !== 'ready') return 0;
+    this.isSyncing.set(true);
+    this.syncLabel.set('Applying message rules…');
+    this.syncTotal.set(0);
+    this.importedCount.set(0);
+    try {
+      const convRows = await this.db.query<{ id: number; sender_address: string; display_name: string | null }>(
+        'SELECT id, sender_address, display_name FROM conversations'
+      );
+      const convIds = convRows.map((c) => c.id);
+      const updated = convIds.length > 0 ? await this.reclassifyConversations(convIds, convRows) : 0;
+      await this.hydrateStoreFromDatabase();
+      return updated;
+    } finally {
+      this.isSyncing.set(false);
+    }
+  }
+
   private async reclassifyConversations(
     conversationIds: number[],
     preloadedConvs?: { id: number; sender_address: string; display_name: string | null }[]
-  ): Promise<void> {
-    if (conversationIds.length === 0) return;
+  ): Promise<number> {
+    if (conversationIds.length === 0) return 0;
 
     const [blockedList, userRules] = await Promise.all([
       this.settingsRepo.getBlockedSenders(),
@@ -631,6 +663,7 @@ export class SmsSyncService {
     }
 
     const affectedConvs = new Set<number>();
+    let updatedCount = 0;
     const now = Date.now();
     for (const m of msgRows) {
       const result = classifySms(m.address, m.body, {
@@ -646,12 +679,14 @@ export class SmsSyncService {
           [result.categoryId, result.source, result.score, result.matchedRuleId, now, m.id]
         );
         affectedConvs.add(m.conversation_id);
+        updatedCount += 1;
       }
     }
 
     for (const convId of affectedConvs) {
       await this.convDao.recalculateStats(convId);
     }
+    return updatedCount;
   }
 
   private async loadConversationChunks(

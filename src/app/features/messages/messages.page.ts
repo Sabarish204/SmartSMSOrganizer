@@ -618,7 +618,7 @@ export class MessagesPageComponent implements OnDestroy {
     this.sentinelObserver.observe(ref.nativeElement);
   }
 
-  readonly activeTab = signal<MessageTab>('personal');
+  readonly activeTab = this.store.activeMessagesTab;
   readonly menuOpen = signal(false);
   readonly unreadOnly = signal(false);
   readonly showArchived = signal(false);

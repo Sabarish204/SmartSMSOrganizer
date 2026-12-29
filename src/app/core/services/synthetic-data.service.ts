@@ -58,6 +58,7 @@ export class SyntheticDataService {
   readonly financeSecurityEnabled = signal(false);
   readonly showQuickReplies = signal(true);
   readonly swipeAction = signal<'tab_change' | 'archive_read'>('tab_change');
+  readonly activeMessagesTab = signal<'personal' | 'transactions' | 'promotions' | 'starred' | 'otp'>('personal');
 
   clearForDeviceMode(): void {
     this.dataSource.set('device');
@@ -379,6 +380,18 @@ export class SyntheticDataService {
     this.rules.update((list) =>
       list.map((r) => (r.id === id ? { ...r, isEnabled: !r.isEnabled } : r))
     );
+  }
+
+  addRule(rule: ClassificationRuleItem): void {
+    this.rules.update((list) => [rule, ...list]);
+  }
+
+  updateRule(rule: ClassificationRuleItem): void {
+    this.rules.update((list) => list.map((r) => (r.id === rule.id ? rule : r)));
+  }
+
+  deleteRule(id: string): void {
+    this.rules.update((list) => list.filter((r) => r.id !== id));
   }
 
   addSearchHistory(query: string): void {

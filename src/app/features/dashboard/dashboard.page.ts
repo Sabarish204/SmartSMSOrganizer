@@ -384,7 +384,6 @@ export class DashboardPageComponent {
       navigator.clipboard?.writeText(code).catch(() => undefined);
     }
     await this.haptics.light();
-    this.toast.show('OTP copied to clipboard', 'success');
   }
 
   async grantAndSync(): Promise<void> {

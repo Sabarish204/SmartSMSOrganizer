@@ -765,14 +765,13 @@ export class ConversationPageComponent implements OnInit {
     }
   }
 
-  async copyText(text: string, label: string): Promise<void> {
+  async copyText(text: string, _label?: string): Promise<void> {
     try {
       await Clipboard.write({ string: text });
     } catch {
       navigator.clipboard?.writeText(text).catch(() => undefined);
     }
     await this.haptics.light();
-    this.toast.show(label, 'success');
   }
 
   quickReminder(msg: SmsMessageItem): void {

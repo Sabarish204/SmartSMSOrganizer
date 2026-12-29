@@ -29,6 +29,12 @@ export class SettingsRepository {
   saveRule(rule: ClassificationRuleRow): Promise<void> {
     return this.rules.upsert(rule);
   }
+  setRuleEnabled(id: string, enabled: boolean): Promise<void> {
+    return this.rules.setEnabled(id, enabled);
+  }
+  deleteRule(id: string): Promise<void> {
+    return this.rules.deleteById(id);
+  }
   getEnabledRules(): Promise<ClassificationRuleRow[]> {
     return this.rules.findEnabled();
   }

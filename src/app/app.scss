@@ -25,3 +25,77 @@
   background: var(--border-strong);
   border-radius: 9999px;
 }
+
+.top-sync-banner {
+  position: fixed;
+  top: 0;
+  inset-inline: 0;
+  z-index: 95;
+  padding: calc(var(--safe-top) + 6px) 16px 0;
+  background: #141b2d;
+  border-bottom: 1px solid rgba(116, 133, 199, 0.28);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.sync-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #e8eefc;
+}
+
+.sync-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(116, 133, 199, 0.35);
+  border-top-color: #7485c7;
+  animation: sync-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.sync-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-count {
+  font-size: 12px;
+  color: #9fb0ef;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-track {
+  position: relative;
+  height: 2.5px;
+  margin-inline: -16px;
+  background: rgba(116, 133, 199, 0.18);
+  overflow: hidden;
+}
+
+.sync-bar {
+  height: 100%;
+  background: #7485c7;
+  transition: width 0.2s ease;
+}
+
+.sync-bar.indeterminate {
+  position: absolute;
+  inset-block: 0;
+  animation: sync-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes sync-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes sync-slide {
+  0% { left: -40%; width: 40%; }
+  100% { left: 100%; width: 40%; }
+}

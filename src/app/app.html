@@ -1,3 +1,21 @@
+@if (smsSync.isSyncing()) {
+  <div class="top-sync-banner" role="status" aria-live="polite">
+    <div class="sync-row">
+      <span class="sync-spinner" aria-hidden="true"></span>
+      <span class="sync-text">{{ smsSync.syncLabel() }}</span>
+      @if (smsSync.syncTotal() > 0) {
+        <span class="sync-count">{{ smsSync.importedCount() }} / {{ smsSync.syncTotal() }}</span>
+      }
+    </div>
+    <div class="sync-track" aria-hidden="true">
+      <div
+        class="sync-bar"
+        [class.indeterminate]="smsSync.syncTotal() === 0"
+        [style.width.%]="smsSync.syncTotal() > 0 ? (smsSync.importedCount() * 100) / smsSync.syncTotal() : 35"
+      ></div>
+    </div>
+  </div>
+}
 <main #appViewport class="app-viewport">
   <router-outlet />
 </main>

@@ -26,7 +26,7 @@ export class App implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   private readonly theme = inject(ThemeService);
   private readonly database = inject(DatabaseService);
-  private readonly smsSync = inject(SmsSyncService);
+  readonly smsSync = inject(SmsSyncService);
   private readonly appLock = inject(AppLockService);
   private readonly logger = inject(AppLoggerService);
   readonly store = inject(SyntheticDataService);
@@ -38,7 +38,9 @@ export class App implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     const shouldHideNav = (url: string) =>
-      url.startsWith('/compose') || url.startsWith('/conversations/');
+      url.startsWith('/compose') ||
+      url.startsWith('/conversations/') ||
+      url.startsWith('/settings/rules');
     this.hideBottomNav.set(shouldHideNav(this.router.url));
     this.navSub = this.router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
