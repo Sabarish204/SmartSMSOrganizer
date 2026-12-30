@@ -267,4 +267,57 @@ describe('SQLite Database Integration & 10k Scale Benchmark', () => {
     expect(searchMs).toBeLessThan(200);
     expect(insertMs).toBeLessThan(15_000);
   });
+
+  it('supports compact 5-column search with body truncation, conversationId union, and starred filtering', async () => {
+    const longBody = 'Receipt confirmed ' + 'x'.repeat(280);
+    const first = await smsRepo.ingestMessage({
+      address: '+919876500001',
+      body: longBody,
+      direction: 'incoming',
+      status: 'received',
+      timestampMs: 1_766_900_000_000,
+      isRead: true,
+    });
+    const second = await smsRepo.ingestMessage({
+      address: '+919876500002',
+      body: 'Hey, are we meeting at 5pm?',
+      direction: 'incoming',
+      status: 'received',
+      timestampMs: 1_766_900_100_000,
+      isRead: true,
+    });
+    const secondRow = await msgDao.findById(second.id!);
+    await smsRepo.toggleStar(secondRow!);
+
+    const compact = await msgDao.searchCompact('Receipt', 10, 0);
+    expect(compact.length).toBe(1);
+    expect(Object.keys(compact[0]).sort()).toEqual([
+      'address',
+      'body',
+      'conversation_id',
+      'id',
+      'timestamp_ms',
+    ]);
+    expect(compact[0].body.length).toBe(220);
+
+    // Contact-name union pulls in messages from matchingConversationIds even if body lacks query.
+    const byContact = await msgDao.searchCompact('UnmatchedName', 10, 0, [secondRow!.conversation_id]);
+    expect(byContact.length).toBe(1);
+    expect(byContact[0].id).toBe(second.id);
+
+    // Starred-only queries return only starred hits.
+    const starredAll = await msgDao.searchStarredCompact('', 10, 0);
+    expect(starredAll.length).toBe(1);
+    expect(starredAll[0].id).toBe(second.id);
+
+    const starredMiss = await msgDao.searchStarredCompact('Receipt', 10, 0);
+    expect(starredMiss.length).toBe(0);
+
+    const starredContact = await msgDao.searchStarredCompact('UnmatchedName', 10, 0, [
+      secondRow!.conversation_id,
+    ]);
+    expect(starredContact.length).toBe(1);
+    expect(first.id).not.toBeNull();
+  });
 });
+
