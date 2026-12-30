@@ -1,7 +1,12 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { Capacitor } from '@capacitor/core';
 import { BackupMetadataRow } from '../../data-access/models/db-entities';
 import { SettingsRepository } from '../../data-access/repositories/settings.repository';
-import { DEVICE_INFO_PLUGIN, SECURE_STORAGE_PLUGIN } from '../native/native-plugins';
+import {
+  DEVICE_INFO_PLUGIN,
+  GOOGLE_AUTH_PLUGIN,
+  SECURE_STORAGE_PLUGIN,
+} from '../native/native-plugins';
 import { AppLoggerService } from '../services/app-logger.service';
 import { BackupCryptoService } from './backup-crypto.service';
 import { BackupSerializerService } from './backup-serializer.service';
@@ -34,8 +39,8 @@ export function buildBackupFileName(schemaVersion: number, backupId: string, now
 
 /**
  * Orchestrates encrypted Google Drive backups:
- * SecureStorage token -> Wi-Fi check -> serialize -> gzip + AES-256-GCM encrypt
- * -> Drive appDataFolder upload with retry -> record backup_metadata row.
+ * Native 1-tap OAuth / silent token refresh -> Wi-Fi check -> serialize ->
+ * gzip + AES-256-GCM encrypt -> Drive appDataFolder upload with retry -> record backup_metadata row.
  * NEVER logs passphrases, OAuth tokens, SMS content, or keys.
  */
 @Injectable({ providedIn: 'root' })
@@ -44,18 +49,65 @@ export class BackupOrchestratorService {
   private readonly crypto = inject(BackupCryptoService);
   private readonly drive = inject(GoogleDriveClientService);
   private readonly settingsRepo = inject(SettingsRepository);
+  private readonly googleAuth = inject(GOOGLE_AUTH_PLUGIN);
   private readonly secureStorage = inject(SECURE_STORAGE_PLUGIN);
   private readonly deviceInfo = inject(DEVICE_INFO_PLUGIN);
   private readonly logger = inject(AppLoggerService);
 
   readonly phase = signal<BackupPhase>('idle');
   readonly progress = signal(0);
+  private autoBackupInFlight = false;
+
+  async connectWithGoogleNative(): Promise<{ connected: boolean; email: string }> {
+    const res = await this.googleAuth.authorize();
+    const label = 'Google Drive (Connected)';
+    await this.saveOAuthToken(res.accessToken, label);
+    this.logger.info('Backup', 'Connected Google Drive account via native AuthorizationClient');
+    return { connected: true, email: label };
+  }
 
   async saveOAuthToken(accessToken: string, email?: string): Promise<void> {
     await this.secureStorage.set({ key: SECURE_KEY_ACCESS_TOKEN, value: accessToken });
     if (email) {
       await this.secureStorage.set({ key: SECURE_KEY_ACCOUNT_EMAIL, value: email });
     }
+  }
+
+  async ensureFreshToken(): Promise<string | null> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const refreshed = await this.googleAuth.getAccessTokenSilent();
+        if (refreshed.accessToken) {
+          await this.secureStorage.set({
+            key: SECURE_KEY_ACCESS_TOKEN,
+            value: refreshed.accessToken,
+          });
+          return refreshed.accessToken;
+        }
+      } catch {
+        // Fallback to cached token when offline or if user previously pasted a manual token.
+      }
+    }
+    const stored = await this.secureStorage.get({ key: SECURE_KEY_ACCESS_TOKEN });
+    return stored.value;
+  }
+
+  async saveCachedPassphrase(passphrase: string): Promise<void> {
+    await this.secureStorage.set({ key: SECURE_KEY_BACKUP_PASSPHRASE, value: passphrase });
+  }
+
+  async getCachedPassphrase(): Promise<string | null> {
+    const res = await this.secureStorage.get({ key: SECURE_KEY_BACKUP_PASSPHRASE });
+    return res.value;
+  }
+
+  async hasCachedPassphrase(): Promise<boolean> {
+    const res = await this.secureStorage.has({ key: SECURE_KEY_BACKUP_PASSPHRASE });
+    return res.exists;
+  }
+
+  async clearCachedPassphrase(): Promise<void> {
+    await this.secureStorage.remove({ key: SECURE_KEY_BACKUP_PASSPHRASE });
   }
 
   async isConnected(): Promise<boolean> {
@@ -75,7 +127,51 @@ export class BackupOrchestratorService {
     }
     await this.secureStorage.remove({ key: SECURE_KEY_ACCESS_TOKEN });
     await this.secureStorage.remove({ key: SECURE_KEY_ACCOUNT_EMAIL });
+    await this.secureStorage.remove({ key: SECURE_KEY_BACKUP_PASSPHRASE });
     this.logger.info('Backup', 'Disconnected Google Drive account');
+  }
+
+  /**
+   * Automatically runs a silent encrypted backup when scheduled (daily/weekly),
+   * connected, Wi-Fi condition is met, and passphrase is cached in Android Keystore.
+   */
+  async maybeRunScheduledAutoBackup(): Promise<void> {
+    if (!Capacitor.isNativePlatform() || this.autoBackupInFlight) return;
+    if (this.phase() !== 'idle' && this.phase() !== 'done' && this.phase() !== 'error') return;
+
+    this.autoBackupInFlight = true;
+    try {
+      const connected = await this.isConnected();
+      if (!connected) return;
+
+      const freq = await this.settingsRepo.getPreference<'manual' | 'daily' | 'weekly'>(
+        'backup.frequency',
+        'daily'
+      );
+      if (freq === 'manual') return;
+
+      const cachedPass = await this.getCachedPassphrase();
+      if (!cachedPass) return;
+
+      const last = await this.settingsRepo.getLastSuccessfulBackup();
+      const lastAt = last?.completed_at ?? last?.started_at ?? 0;
+      const intervalMs = freq === 'daily' ? 24 * 3_600_000 : 7 * 24 * 3_600_000;
+      if (Date.now() - lastAt < intervalMs) return;
+
+      const wifiOnly = await this.settingsRepo.getPreference<boolean>('backup.wifi_only', true);
+      const net = await this.deviceInfo.getNetworkType();
+      if (!net.connected || (wifiOnly && !net.isWifi)) return;
+
+      await this.runBackup({
+        passphrase: cachedPass,
+        backupType: freq,
+        wifiOnly,
+      });
+    } catch {
+      // Silent background failure must never interrupt app usage.
+    } finally {
+      this.autoBackupInFlight = false;
+    }
   }
 
   async runBackup(options: {
@@ -91,8 +187,8 @@ export class BackupOrchestratorService {
     this.progress.set(10);
 
     try {
-      const tokenRes = await this.secureStorage.get({ key: SECURE_KEY_ACCESS_TOKEN });
-      if (!tokenRes.value) {
+      const token = await this.ensureFreshToken();
+      if (!token) {
         return await this.recordFailure(backupId, options.backupType, startedAt, 'Google Drive is not connected.');
       }
 
@@ -138,7 +234,7 @@ export class BackupOrchestratorService {
       };
 
       const uploaded = await this.uploadWithRetry(
-        tokenRes.value,
+        token,
         fileName,
         encrypted.bytes,
         props,

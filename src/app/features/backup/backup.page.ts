@@ -1,6 +1,7 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { Capacitor } from '@capacitor/core';
 import {
   LucideArrowLeft,
   LucideCalendarClock,
@@ -123,12 +124,18 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
       </section>
 
       <div class="flat-list">
-        <button type="button" class="b-row" (click)="driveConnected() ? disconnectDrive() : openModal('connect')">
+        <button type="button" class="b-row" [disabled]="connectingGoogle()" (click)="onDriveAccountRowClick()">
           <svg lucideHardDrive [size]="21" class="b-ic"></svg>
           <div class="b-text">
             <span class="b-title">Google Drive account</span>
             <span class="b-sub">
-              {{ driveConnected() ? (accountEmail() || 'Connected (tap to disconnect)') : 'Not connected — tap to link' }}
+              @if (connectingGoogle()) {
+                Opening Google sign-in…
+              } @else if (driveConnected()) {
+                {{ accountEmail() || 'Connected' }} · Tap to disconnect
+              } @else {
+                Not connected — tap for 1-tap Google sign-in
+              }
             </span>
           </div>
         </button>
@@ -137,7 +144,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
           <svg lucideCalendarClock [size]="21" class="b-ic"></svg>
           <div class="b-text">
             <span class="b-title">Auto backup</span>
-            <span class="b-sub cap">{{ frequency() }}</span>
+            <span class="b-sub">{{ autoBackupLabel() }}</span>
           </div>
         </button>
 
@@ -216,22 +223,58 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
 
             @if (modal === 'connect') {
               <p class="muted-note">
-                Stored securely in hardware <strong>AndroidKeyStore</strong> using the private
-                <code>drive.appdata</code> scope.
+                Sign in with Google using the least-privilege <code>drive.appdata</code> scope.
+                Tokens stay encrypted in hardware <strong>AndroidKeyStore</strong>.
               </p>
-              <div class="field">
-                <label for="driveEmail">Google Account Email (optional label)</label>
-                <input id="driveEmail" type="email" placeholder="you@gmail.com" [ngModel]="emailInput()" (ngModelChange)="emailInput.set($event)" />
-              </div>
-              <div class="field">
-                <label for="driveToken">OAuth 2.0 Access Token</label>
-                <input id="driveToken" type="password" placeholder="ya29...." [ngModel]="tokenInput()" (ngModelChange)="tokenInput.set($event)" />
-              </div>
-              <button type="button" class="btn-primary full" (click)="connectDrive()">Save &amp; Connect</button>
+              @if (lastError(); as err) {
+                <div class="status-msg err" role="alert">
+                  <svg lucideCircleX [size]="16"></svg>
+                  <span>{{ err }}</span>
+                </div>
+              }
+              <button
+                type="button"
+                class="btn-primary full"
+                [disabled]="connectingGoogle()"
+                (click)="connectGoogleDriveNative()"
+              >
+                {{ connectingGoogle() ? 'Signing in…' : 'Sign in with Google (1-tap)' }}
+              </button>
+              <button
+                type="button"
+                class="link-btn"
+                (click)="showManualToken.set(!showManualToken())"
+              >
+                {{ showManualToken() ? 'Hide manual token option' : 'Use manual token (advanced)' }}
+              </button>
+              @if (showManualToken()) {
+                <div class="field">
+                  <label for="driveEmail">Google Account Email (optional label)</label>
+                  <input id="driveEmail" type="email" placeholder="you@gmail.com" [ngModel]="emailInput()" (ngModelChange)="emailInput.set($event)" />
+                </div>
+                <div class="field">
+                  <label for="driveToken">OAuth 2.0 Access Token</label>
+                  <input id="driveToken" type="password" placeholder="ya29...." [ngModel]="tokenInput()" (ngModelChange)="tokenInput.set($event)" />
+                </div>
+                <button type="button" class="outline-pill full" (click)="connectDrive()">Save Manual Token</button>
+              }
             }
 
             @if (modal === 'drive-backup' || modal === 'local-export') {
-              <p class="muted-note">Minimum 8 characters. Keys are never stored inside the backup file.</p>
+              @if (modal === 'drive-backup' && hasCachedPass()) {
+                <p class="muted-note">A passphrase is saved securely in Android Keystore for 1-tap and automatic backups.</p>
+                <button
+                  type="button"
+                  class="btn-primary full"
+                  [disabled]="isBusy()"
+                  (click)="executeDriveBackupWithCachedPassphrase()"
+                >
+                  Use saved passphrase &amp; Backup now
+                </button>
+                <div class="or-sep">Or update passphrase</div>
+              } @else {
+                <p class="muted-note">Minimum 8 characters. Keys are never stored inside the backup file.</p>
+              }
               <div class="field">
                 <label for="bkPass">Encryption Passphrase</label>
                 <input id="bkPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
@@ -240,14 +283,25 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 <label for="bkPass2">Confirm Passphrase</label>
                 <input id="bkPass2" type="password" [ngModel]="passphraseConfirm()" (ngModelChange)="passphraseConfirm.set($event)" />
               </div>
+              @if (modal === 'drive-backup') {
+                <label class="chk-row">
+                  <input type="checkbox" [ngModel]="rememberPassphrase()" (ngModelChange)="rememberPassphrase.set($event)" />
+                  <span>Remember passphrase in Android Keystore for auto-backup</span>
+                </label>
+              }
               <button
                 type="button"
-                class="btn-primary full"
+                [class]="modal === 'drive-backup' && hasCachedPass() ? 'outline-pill full' : 'btn-primary full'"
                 [disabled]="isBusy()"
                 (click)="modal === 'drive-backup' ? executeDriveBackup() : executeLocalExport()"
               >
                 {{ modal === 'drive-backup' ? 'Encrypt & Upload' : 'Encrypt & Export .enc' }}
               </button>
+              @if (modal === 'drive-backup' && hasCachedPass()) {
+                <button type="button" class="link-btn danger-txt" (click)="clearSavedPassphrase()">
+                  Forget saved passphrase
+                </button>
+              }
             }
 
             @if (modal === 'drive-restore' && selectedCloud(); as target) {
@@ -332,6 +386,9 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     .sub-head { padding: 18px 20px 8px; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
     .del-ic { border: none; background: transparent; color: var(--danger); padding: 6px; cursor: pointer; }
     .chk-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); margin: 8px 0 14px; }
+    .link-btn { display: block; width: 100%; margin-top: 10px; padding: 6px; border: none; background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
+    .link-btn.danger-txt { color: var(--danger); }
+    .or-sep { margin: 14px 0 8px; text-align: center; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
     .full { width: 100%; }
   `,
 })
@@ -349,6 +406,10 @@ export class BackupPageComponent implements OnInit {
 
   readonly driveConnected = signal(false);
   readonly accountEmail = signal<string | null>(null);
+  readonly hasCachedPass = signal(false);
+  readonly rememberPassphrase = signal(true);
+  readonly connectingGoogle = signal(false);
+  readonly showManualToken = signal(false);
   readonly frequency = signal<'manual' | 'daily' | 'weekly'>('daily');
   readonly wifiOnly = signal(true);
   readonly history = signal<BackupHistoryItem[]>([]);
@@ -367,6 +428,19 @@ export class BackupPageComponent implements OnInit {
   readonly selectedFileBytes = signal<Uint8Array | null>(null);
   private readonly localBusy = signal(false);
 
+  readonly autoBackupLabel = computed(() => {
+    const freq = this.frequency();
+    if (freq === 'manual') return 'Manual only';
+    const cap = freq.charAt(0).toUpperCase() + freq.slice(1);
+    if (this.driveConnected() && this.hasCachedPass()) {
+      return `Auto-backup active (${cap}${this.wifiOnly() ? ' · Wi-Fi' : ''})`;
+    }
+    if (this.driveConnected()) {
+      return `${cap} · Save passphrase in Backup to enable auto`;
+    }
+    return cap;
+  });
+
   readonly totalSizeLabel = computed(() => {
     const latest = this.history().find((h) => h.status === 'success');
     if (latest) return formatBytes(latest.sizeBytes);
@@ -379,6 +453,7 @@ export class BackupPageComponent implements OnInit {
     const rp = this.restoreOrchestrator.phase();
     return (
       this.localBusy() ||
+      this.connectingGoogle() ||
       (bp !== 'idle' && bp !== 'done' && bp !== 'error') ||
       (rp !== 'idle' && rp !== 'done' && rp !== 'error')
     );
@@ -406,9 +481,13 @@ export class BackupPageComponent implements OnInit {
     try {
       const connected = await this.backupOrchestrator.isConnected();
       this.driveConnected.set(connected);
-      if (connected) this.accountEmail.set(await this.backupOrchestrator.getConnectedAccountEmail());
+      if (connected) {
+        this.accountEmail.set(await this.backupOrchestrator.getConnectedAccountEmail());
+      }
+      this.hasCachedPass.set(await this.backupOrchestrator.hasCachedPassphrase());
     } catch {
       this.driveConnected.set(false);
+      this.hasCachedPass.set(false);
     }
 
     if (this.db.status() === 'ready') {
@@ -458,6 +537,8 @@ export class BackupPageComponent implements OnInit {
     this.lastError.set(null);
     this.passphrase.set('');
     this.passphraseConfirm.set('');
+    this.showManualToken.set(false);
+    this.rememberPassphrase.set(true);
     this.activeModal.set(modal);
   }
 
@@ -470,6 +551,40 @@ export class BackupPageComponent implements OnInit {
 
   openLocalHint(): void {
     this.toast.show('Tap "Import encrypted file (.enc)" below or connect Drive', 'info');
+  }
+
+  onDriveAccountRowClick(): void {
+    if (this.driveConnected()) {
+      void this.disconnectDrive();
+      return;
+    }
+    if (Capacitor.isNativePlatform()) {
+      void this.connectGoogleDriveNative();
+    } else {
+      this.openModal('connect');
+    }
+  }
+
+  async connectGoogleDriveNative(): Promise<void> {
+    if (this.connectingGoogle()) return;
+    this.connectingGoogle.set(true);
+    this.lastError.set(null);
+    try {
+      const res = await this.backupOrchestrator.connectWithGoogleNative();
+      this.driveConnected.set(res.connected);
+      this.accountEmail.set(res.email);
+      this.closeModal();
+      this.toast.show('Google Drive connected', 'success');
+      await this.loadCloudBackups();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      this.lastError.set(msg);
+      this.showManualToken.set(false);
+      this.activeModal.set('connect');
+      this.toast.show('Google sign-in did not complete', 'warning');
+    } finally {
+      this.connectingGoogle.set(false);
+    }
   }
 
   async connectDrive(): Promise<void> {
@@ -494,8 +609,15 @@ export class BackupPageComponent implements OnInit {
     await this.backupOrchestrator.disconnectGoogleDrive();
     this.driveConnected.set(false);
     this.accountEmail.set(null);
+    this.hasCachedPass.set(false);
     this.cloudBackups.set([]);
     this.toast.show('Google Drive disconnected', 'info');
+  }
+
+  async clearSavedPassphrase(): Promise<void> {
+    await this.backupOrchestrator.clearCachedPassphrase();
+    this.hasCachedPass.set(false);
+    this.toast.show('Saved passphrase removed from device', 'info');
   }
 
   async cycleFrequency(): Promise<void> {
@@ -511,9 +633,23 @@ export class BackupPageComponent implements OnInit {
     if (this.db.status() === 'ready') await this.settingsRepo.setPreference(PREF_BACKUP_WIFI, next);
   }
 
+  async executeDriveBackupWithCachedPassphrase(): Promise<void> {
+    const cached = await this.backupOrchestrator.getCachedPassphrase();
+    if (!cached) {
+      this.hasCachedPass.set(false);
+      this.toast.show('Saved passphrase unavailable — please enter it again', 'warning');
+      return;
+    }
+    await this.runDriveBackupWithPassphrase(cached, false);
+  }
+
   async executeDriveBackup(): Promise<void> {
     const pass = this.validateNewPassphrase();
     if (!pass) return;
+    await this.runDriveBackupWithPassphrase(pass, true);
+  }
+
+  private async runDriveBackupWithPassphrase(pass: string, updateCacheChoice: boolean): Promise<void> {
     if (this.db.status() !== 'ready') {
       this.lastError.set('Local SQLite database is only available on the Android device.');
       this.closeModal();
@@ -528,6 +664,15 @@ export class BackupPageComponent implements OnInit {
     });
     await this.reloadHistory();
     if (res.status === 'success') {
+      if (updateCacheChoice) {
+        if (this.rememberPassphrase()) {
+          await this.backupOrchestrator.saveCachedPassphrase(pass);
+          this.hasCachedPass.set(true);
+        } else {
+          await this.backupOrchestrator.clearCachedPassphrase();
+          this.hasCachedPass.set(false);
+        }
+      }
       this.toast.show(`Backed up ${res.messageCount} messages`, 'success');
       await this.loadCloudBackups();
     } else {

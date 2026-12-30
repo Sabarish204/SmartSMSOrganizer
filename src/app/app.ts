@@ -3,6 +3,7 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { Subscription, filter } from 'rxjs';
+import { BackupOrchestratorService } from './core/backup/backup-orchestrator.service';
 import { NOTIFICATION_PLUGIN } from './core/native/native-plugins';
 import type { NotificationOpenTarget } from './core/native/plugins.types';
 import { AppLockService } from './core/security/app-lock.service';
@@ -30,6 +31,7 @@ export class App implements OnInit, OnDestroy {
   private readonly database = inject(DatabaseService);
   readonly smsSync = inject(SmsSyncService);
   private readonly notifications = inject(NOTIFICATION_PLUGIN);
+  private readonly backupOrchestrator = inject(BackupOrchestratorService);
   private readonly appLock = inject(AppLockService);
   private readonly logger = inject(AppLoggerService);
   readonly store = inject(SyntheticDataService);
@@ -93,6 +95,7 @@ export class App implements OnInit, OnDestroy {
             this.appLock.onAppForegrounded();
             try {
               void this.smsSync.refreshOnResume();
+              void this.backupOrchestrator.maybeRunScheduledAutoBackup();
             } catch {
               this.logger.error('App', 'Resume SMS refresh failed', 'SMS_SYNC_RESUME_ERROR');
             }
@@ -147,6 +150,8 @@ export class App implements OnInit, OnDestroy {
       } catch {
         this.logger.error('App', 'Pending notification check failed', 'NOTIF_PENDING_ERROR');
       }
+      // Fire silent scheduled encrypted Google Drive backup if due & configured.
+      void this.backupOrchestrator.maybeRunScheduledAutoBackup();
     }
 
     this.logger.info('App', 'Initialized', {

@@ -2,6 +2,7 @@ import { InjectionToken } from '@angular/core';
 import { registerPlugin } from '@capacitor/core';
 import type {
   DeviceInfoPluginContract,
+  GoogleAuthPluginContract,
   MediaPickerPluginContract,
   NotificationPluginContract,
   SecureStoragePluginContract,
@@ -180,5 +181,24 @@ export const MEDIA_PICKER_PLUGIN = new InjectionToken<MediaPickerPluginContract>
   {
     providedIn: 'root',
     factory: () => guardPluginProxy(MediaPickerNative),
+  }
+);
+
+export const GoogleAuthNative = registerPlugin<GoogleAuthPluginContract>('GoogleAuth', {
+  web: async () => ({
+    authorize: async () => {
+      throw new Error('1-tap Google Drive Sign-In works on Android device');
+    },
+    getAccessTokenSilent: async () => {
+      throw new Error('Silent Google token refresh works on Android device');
+    },
+  }),
+});
+
+export const GOOGLE_AUTH_PLUGIN = new InjectionToken<GoogleAuthPluginContract>(
+  'GOOGLE_AUTH_PLUGIN',
+  {
+    providedIn: 'root',
+    factory: () => guardPluginProxy(GoogleAuthNative),
   }
 );

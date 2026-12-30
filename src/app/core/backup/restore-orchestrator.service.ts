@@ -1,9 +1,14 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { Capacitor } from '@capacitor/core';
 import { DatabaseService } from '../../data-access/database/database.service';
 import { ConversationDao } from '../../data-access/dao/conversation.dao';
 import { SmsMessageDao } from '../../data-access/dao/sms-message.dao';
 import { normalizeAddress } from '../../data-access/utils/dedup.util';
-import { SECURE_STORAGE_PLUGIN, SMS_RESTORE_PLUGIN } from '../native/native-plugins';
+import {
+  GOOGLE_AUTH_PLUGIN,
+  SECURE_STORAGE_PLUGIN,
+  SMS_RESTORE_PLUGIN,
+} from '../native/native-plugins';
 import { AppLoggerService } from '../services/app-logger.service';
 import { ReminderSchedulerService } from '../services/reminder-scheduler.service';
 import { BackupCryptoService, sha256BytesHex } from './backup-crypto.service';
@@ -78,6 +83,7 @@ export class RestoreOrchestratorService {
   private readonly crypto = inject(BackupCryptoService);
   private readonly drive = inject(GoogleDriveClientService);
   private readonly reminderScheduler = inject(ReminderSchedulerService);
+  private readonly googleAuth = inject(GOOGLE_AUTH_PLUGIN);
   private readonly secureStorage = inject(SECURE_STORAGE_PLUGIN);
   private readonly smsRestore = inject(SMS_RESTORE_PLUGIN);
   private readonly logger = inject(AppLoggerService);
@@ -461,6 +467,20 @@ export class RestoreOrchestratorService {
   }
 
   private async requireAccessToken(): Promise<string> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const refreshed = await this.googleAuth.getAccessTokenSilent();
+        if (refreshed.accessToken) {
+          await this.secureStorage.set({
+            key: SECURE_KEY_ACCESS_TOKEN,
+            value: refreshed.accessToken,
+          });
+          return refreshed.accessToken;
+        }
+      } catch {
+        // Fallback to cached token below.
+      }
+    }
     const tokenRes = await this.secureStorage.get({ key: SECURE_KEY_ACCESS_TOKEN });
     if (!tokenRes.value) {
       this.phase.set('error');

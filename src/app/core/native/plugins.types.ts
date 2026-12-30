@@ -204,3 +204,8 @@ export interface MediaPickerPluginContract {
     mimeType?: string;
   }): Promise<{ opened: boolean }>;
 }
+
+export interface GoogleAuthPluginContract {
+  authorize(): Promise<{ accessToken: string }>;
+  getAccessTokenSilent(): Promise<{ accessToken: string }>;
+}
