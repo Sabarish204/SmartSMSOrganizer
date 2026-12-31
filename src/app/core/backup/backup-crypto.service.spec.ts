@@ -52,4 +52,20 @@ describe('BackupCryptoService', () => {
       code: 'CORRUPT_HEADER',
     });
   });
+
+  it('encrypts and decrypts large >2MB payloads without stream backpressure deadlock', async () => {
+    // Build a ~2.2MB JSON payload matching a real multi-thousand SMS archive.
+    const chunk = 'Transaction alert Rs.1,234.56 debited via UPI Ref 987654321012 at Coffee Shop. ';
+    const largePayload = JSON.stringify({
+      messages: Array.from({ length: 28_000 }, (_, i) => `${i}:${chunk}`),
+    });
+    expect(largePayload.length).toBeGreaterThan(2_000_000);
+
+    const env = await service.encryptPayload(largePayload, 'LargeBackup!2026', TEST_ITERS);
+    expect(env.plainSizeBytes).toBeGreaterThan(2_000_000);
+    expect(env.encryptedSizeBytes).toBeLessThan(env.plainSizeBytes);
+
+    const decrypted = await service.decryptPayload(env.bytes, 'LargeBackup!2026');
+    expect(decrypted).toBe(largePayload);
+  });
 });

@@ -195,15 +195,30 @@ export async function sha256BytesHex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+async function runTransform(
+  input: Uint8Array,
+  transform: CompressionStream | DecompressionStream
+): Promise<Uint8Array> {
+  // Start reading BEFORE writing so the TransformStream never hits backpressure deadlock.
+  const readPromise = new Response(transform.readable).arrayBuffer();
+  const writer = transform.writable.getWriter();
+  const writePromise = (async () => {
+    const chunkBytes = 64 * 1024;
+    for (let offset = 0; offset < input.byteLength; offset += chunkBytes) {
+      const slice = input.subarray(offset, Math.min(offset + chunkBytes, input.byteLength));
+      await writer.write(new Uint8Array(toArrayBuffer(slice)));
+    }
+    await writer.close();
+  })();
+  const [output] = await Promise.all([readPromise, writePromise]);
+  return new Uint8Array(output);
+}
+
 async function gzipCompress(input: Uint8Array): Promise<Uint8Array> {
   if (typeof CompressionStream === 'undefined') {
     return input;
   }
-  const stream = new CompressionStream('gzip');
-  const writer = stream.writable.getWriter();
-  await writer.write(new Uint8Array(toArrayBuffer(input)));
-  await writer.close();
-  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+  return runTransform(input, new CompressionStream('gzip'));
 }
 
 async function gzipDecompress(input: Uint8Array): Promise<Uint8Array> {
@@ -212,9 +227,5 @@ async function gzipDecompress(input: Uint8Array): Promise<Uint8Array> {
   if (!isGzip || typeof DecompressionStream === 'undefined') {
     return input;
   }
-  const stream = new DecompressionStream('gzip');
-  const writer = stream.writable.getWriter();
-  await writer.write(new Uint8Array(toArrayBuffer(input)));
-  await writer.close();
-  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+  return runTransform(input, new DecompressionStream('gzip'));
 }
