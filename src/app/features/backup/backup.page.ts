@@ -6,6 +6,8 @@ import {
   LucideCalendarClock,
   LucideCircleCheck,
   LucideCircleX,
+  LucideEye,
+  LucideEyeOff,
   LucideFileDown,
   LucideFileUp,
   LucideHardDrive,
@@ -59,6 +61,8 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     LucideFileUp,
     LucideCircleCheck,
     LucideCircleX,
+    LucideEye,
+    LucideEyeOff,
     LucideTrash,
     LucideX,
   ],
@@ -294,31 +298,71 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
 
             @if (modal === 'drive-backup' || modal === 'local-export') {
               @if (modal === 'drive-backup' && hasCachedPass()) {
-                <p class="muted-note">A passphrase is saved securely in Android Keystore for 1-tap and automatic backups.</p>
+                <p class="muted-note">Your backup password is saved securely in Android Keystore for 1-tap and automatic backups.</p>
                 <button
                   type="button"
                   class="btn-primary full"
                   [disabled]="isBusy()"
                   (click)="executeDriveBackupWithCachedPassphrase()"
                 >
-                  Use saved passphrase &amp; Backup now
+                  Use saved password &amp; Backup now
                 </button>
-                <div class="or-sep">Or update passphrase</div>
+                <div class="or-sep">Or update password</div>
               } @else {
-                <p class="muted-note">Minimum 8 characters. Keys are never stored inside the backup file.</p>
+                <p class="muted-note">
+                  Create any password (min 8 chars) to lock your backup like WhatsApp. Save it safely — you'll only need it when restoring on a new phone.
+                </p>
               }
               <div class="field">
-                <label for="bkPass">Encryption Passphrase</label>
-                <input id="bkPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
+                <label for="bkPass">Backup Password</label>
+                <div class="pw-wrap">
+                  <input
+                    id="bkPass"
+                    [type]="showPass() ? 'text' : 'password'"
+                    [ngModel]="passphrase()"
+                    (ngModelChange)="passphrase.set($event)"
+                  />
+                  <button
+                    type="button"
+                    class="pw-eye"
+                    [attr.aria-label]="showPass() ? 'Hide password' : 'Show password'"
+                    (click)="showPass.set(!showPass())"
+                  >
+                    @if (showPass()) {
+                      <svg lucideEyeOff [size]="18"></svg>
+                    } @else {
+                      <svg lucideEye [size]="18"></svg>
+                    }
+                  </button>
+                </div>
               </div>
               <div class="field">
-                <label for="bkPass2">Confirm Passphrase</label>
-                <input id="bkPass2" type="password" [ngModel]="passphraseConfirm()" (ngModelChange)="passphraseConfirm.set($event)" />
+                <label for="bkPass2">Confirm Password</label>
+                <div class="pw-wrap">
+                  <input
+                    id="bkPass2"
+                    [type]="showPassConfirm() ? 'text' : 'password'"
+                    [ngModel]="passphraseConfirm()"
+                    (ngModelChange)="passphraseConfirm.set($event)"
+                  />
+                  <button
+                    type="button"
+                    class="pw-eye"
+                    [attr.aria-label]="showPassConfirm() ? 'Hide confirm password' : 'Show confirm password'"
+                    (click)="showPassConfirm.set(!showPassConfirm())"
+                  >
+                    @if (showPassConfirm()) {
+                      <svg lucideEyeOff [size]="18"></svg>
+                    } @else {
+                      <svg lucideEye [size]="18"></svg>
+                    }
+                  </button>
+                </div>
               </div>
               @if (modal === 'drive-backup') {
                 <label class="chk-row">
                   <input type="checkbox" [ngModel]="rememberPassphrase()" (ngModelChange)="rememberPassphrase.set($event)" />
-                  <span>Remember passphrase in Android Keystore for auto-backup</span>
+                  <span>Remember password on this device for auto-backup</span>
                 </label>
               }
               <button
@@ -327,11 +371,15 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 [disabled]="isBusy()"
                 (click)="modal === 'drive-backup' ? executeDriveBackup() : executeLocalExport()"
               >
-                {{ modal === 'drive-backup' ? 'Encrypt & Upload' : 'Encrypt & Export .enc' }}
+                @if (modal === 'drive-backup') {
+                  {{ hasCachedPass() ? 'Update Password & Backup' : 'Save Password & Backup' }}
+                } @else {
+                  Encrypt &amp; Export .enc
+                }
               </button>
               @if (modal === 'drive-backup' && hasCachedPass()) {
                 <button type="button" class="link-btn danger-txt" (click)="clearSavedPassphrase()">
-                  Forget saved passphrase
+                  Forget saved password
                 </button>
               }
             }
@@ -339,7 +387,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             @if (modal === 'drive-restore' && selectedCloud(); as target) {
               <p class="muted-note">{{ target.messageCount }} msgs · {{ bytes(target.sizeBytes) }} · non-destructive merge.</p>
               <div class="field">
-                <label for="rsPass">Backup Passphrase</label>
+                <label for="rsPass">Backup Password</label>
                 <input id="rsPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
               </div>
               <label class="chk-row">
@@ -352,7 +400,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             @if (modal === 'local-import') {
               <p class="muted-note">{{ selectedFileName() }} ({{ bytes(selectedFileBytes()?.byteLength ?? 0) }})</p>
               <div class="field">
-                <label for="liPass">Backup Passphrase</label>
+                <label for="liPass">Backup Password</label>
                 <input id="liPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
               </div>
               <label class="chk-row">
@@ -430,6 +478,13 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
       font-size: 14px; font-weight: 500; cursor: pointer;
     }
     .danger-pill:disabled { opacity: 0.6; }
+    .pw-wrap { position: relative; display: flex; align-items: center; }
+    .pw-wrap input { width: 100%; padding-right: 42px; }
+    .pw-eye {
+      position: absolute; right: 6px; width: 32px; height: 32px;
+      border: none; border-radius: 50%; background: transparent;
+      color: var(--text-secondary); display: grid; place-items: center; cursor: pointer;
+    }
     .full { width: 100%; }
   `,
 })
@@ -464,6 +519,8 @@ export class BackupPageComponent implements OnInit {
   readonly tokenInput = signal('');
   readonly passphrase = signal('');
   readonly passphraseConfirm = signal('');
+  readonly showPass = signal(false);
+  readonly showPassConfirm = signal(false);
   readonly restoreSystemSms = signal(false);
   readonly selectedCloud = signal<DriveBackupPreview | null>(null);
   readonly selectedFileName = signal('');
@@ -478,7 +535,7 @@ export class BackupPageComponent implements OnInit {
       return `Auto-backup active (${cap}${this.wifiOnly() ? ' · Wi-Fi' : ''})`;
     }
     if (this.driveConnected()) {
-      return `${cap} · Save passphrase in Backup to enable auto`;
+      return `${cap} · Save password in Backup to enable auto`;
     }
     return cap;
   });
@@ -571,7 +628,9 @@ export class BackupPageComponent implements OnInit {
   modalTitle(modal: NonNullable<BackupModal>): string {
     if (modal === 'connect') return 'Connect Google Drive';
     if (modal === 'disconnect') return 'Disconnect Google Drive?';
-    if (modal === 'drive-backup') return 'Encrypted Drive Backup';
+    if (modal === 'drive-backup') {
+      return this.hasCachedPass() ? 'Backup to Google Drive' : 'Create Backup Password (one-time)';
+    }
     if (modal === 'local-export') return 'Export Encrypted Backup';
     if (modal === 'drive-restore') return 'Restore from Drive';
     return 'Import Encrypted Backup';
@@ -581,6 +640,8 @@ export class BackupPageComponent implements OnInit {
     this.lastError.set(null);
     this.passphrase.set('');
     this.passphraseConfirm.set('');
+    this.showPass.set(false);
+    this.showPassConfirm.set(false);
     this.showManualToken.set(false);
     this.rememberPassphrase.set(true);
     this.activeModal.set(modal);
@@ -591,6 +652,8 @@ export class BackupPageComponent implements OnInit {
     this.tokenInput.set('');
     this.passphrase.set('');
     this.passphraseConfirm.set('');
+    this.showPass.set(false);
+    this.showPassConfirm.set(false);
   }
 
   openLocalHint(): void {

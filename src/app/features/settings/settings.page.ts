@@ -143,7 +143,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
         <button type="button" class="s-row" (click)="aboutOpen.set(true)">
           <svg lucideInfo [size]="21" class="s-ic"></svg>
           <span class="s-label">About</span>
-          <span class="s-val">v2.11</span>
+          <span class="s-val">v2.12</span>
         </button>
       </div>
 
@@ -189,7 +189,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
-            <p class="muted-note">Version 2.11 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, custom message rules, fast debounced FTS5 search, AES-256-GCM encrypted Google Drive backup, and built-in GitHub Releases updater.</p>
+            <p class="muted-note">Version 2.12 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, custom message rules, fast debounced FTS5 search, AES-256-GCM encrypted Google Drive backup, and built-in GitHub Releases updater.</p>
           </div>
         </div>
       }
