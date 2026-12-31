@@ -1,7 +1,6 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { Capacitor } from '@capacitor/core';
 import {
   LucideArrowLeft,
   LucideCalendarClock,
@@ -37,6 +36,7 @@ import { formatBytes } from '../../shared/utils/formatters';
 type BackupModal =
   | null
   | 'connect'
+  | 'disconnect'
   | 'drive-backup'
   | 'local-export'
   | 'drive-restore'
@@ -124,7 +124,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
       </section>
 
       <div class="flat-list">
-        <button type="button" class="b-row" [disabled]="connectingGoogle()" (click)="onDriveAccountRowClick()">
+        <button type="button" class="b-row" [disabled]="connectingGoogle() || disconnectingGoogle()" (click)="onDriveAccountRowClick()">
           <svg lucideHardDrive [size]="21" class="b-ic"></svg>
           <div class="b-text">
             <span class="b-title">Google Drive account</span>
@@ -132,9 +132,9 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
               @if (connectingGoogle()) {
                 Opening Google sign-in…
               } @else if (driveConnected()) {
-                {{ accountEmail() || 'Connected' }} · Tap to disconnect
+                {{ accountEmail() || 'Connected' }} · Tap to manage
               } @else {
-                Not connected — tap for 1-tap Google sign-in
+                Not connected · Tap to connect
               }
             </span>
           </div>
@@ -238,7 +238,10 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 [disabled]="connectingGoogle()"
                 (click)="connectGoogleDriveNative()"
               >
-                {{ connectingGoogle() ? 'Signing in…' : 'Sign in with Google (1-tap)' }}
+                {{ connectingGoogle() ? 'Signing in…' : 'Sign in with Google' }}
+              </button>
+              <button type="button" class="outline-pill full gap-top" (click)="closeModal()">
+                Cancel
               </button>
               <button
                 type="button"
@@ -258,6 +261,35 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 </div>
                 <button type="button" class="outline-pill full" (click)="connectDrive()">Save Manual Token</button>
               }
+            }
+
+            @if (modal === 'disconnect') {
+              <p class="muted-note">
+                Connected as <strong>{{ accountEmail() || 'Google Drive' }}</strong>.
+                Disconnecting removes the saved access token{{ hasCachedPass() ? ' and cached auto-backup passphrase' : '' }} from this device.
+                Existing backups already stored in your Google Drive are <strong>not</strong> deleted.
+              </p>
+              <div class="modal-actions">
+                <button type="button" class="outline-pill full" (click)="closeModal()">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="danger-pill full"
+                  [disabled]="disconnectingGoogle()"
+                  (click)="disconnectDrive()"
+                >
+                  {{ disconnectingGoogle() ? 'Disconnecting…' : 'Disconnect' }}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="link-btn"
+                [disabled]="connectingGoogle()"
+                (click)="connectGoogleDriveNative()"
+              >
+                Switch / reconnect Google account
+              </button>
             }
 
             @if (modal === 'drive-backup' || modal === 'local-export') {
@@ -389,6 +421,15 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     .link-btn { display: block; width: 100%; margin-top: 10px; padding: 6px; border: none; background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
     .link-btn.danger-txt { color: var(--danger); }
     .or-sep { margin: 14px 0 8px; text-align: center; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .gap-top { margin-top: 10px; }
+    .modal-actions { display: flex; gap: 10px; margin-top: 14px; }
+    .danger-pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 38px; padding: 0 22px; border-radius: 9999px;
+      background: var(--danger); border: 1px solid var(--danger); color: #ffffff;
+      font-size: 14px; font-weight: 500; cursor: pointer;
+    }
+    .danger-pill:disabled { opacity: 0.6; }
     .full { width: 100%; }
   `,
 })
@@ -409,6 +450,7 @@ export class BackupPageComponent implements OnInit {
   readonly hasCachedPass = signal(false);
   readonly rememberPassphrase = signal(true);
   readonly connectingGoogle = signal(false);
+  readonly disconnectingGoogle = signal(false);
   readonly showManualToken = signal(false);
   readonly frequency = signal<'manual' | 'daily' | 'weekly'>('daily');
   readonly wifiOnly = signal(true);
@@ -454,6 +496,7 @@ export class BackupPageComponent implements OnInit {
     return (
       this.localBusy() ||
       this.connectingGoogle() ||
+      this.disconnectingGoogle() ||
       (bp !== 'idle' && bp !== 'done' && bp !== 'error') ||
       (rp !== 'idle' && rp !== 'done' && rp !== 'error')
     );
@@ -527,6 +570,7 @@ export class BackupPageComponent implements OnInit {
 
   modalTitle(modal: NonNullable<BackupModal>): string {
     if (modal === 'connect') return 'Connect Google Drive';
+    if (modal === 'disconnect') return 'Disconnect Google Drive?';
     if (modal === 'drive-backup') return 'Encrypted Drive Backup';
     if (modal === 'local-export') return 'Export Encrypted Backup';
     if (modal === 'drive-restore') return 'Restore from Drive';
@@ -554,15 +598,7 @@ export class BackupPageComponent implements OnInit {
   }
 
   onDriveAccountRowClick(): void {
-    if (this.driveConnected()) {
-      void this.disconnectDrive();
-      return;
-    }
-    if (Capacitor.isNativePlatform()) {
-      void this.connectGoogleDriveNative();
-    } else {
-      this.openModal('connect');
-    }
+    this.openModal(this.driveConnected() ? 'disconnect' : 'connect');
   }
 
   async connectGoogleDriveNative(): Promise<void> {
@@ -606,12 +642,19 @@ export class BackupPageComponent implements OnInit {
   }
 
   async disconnectDrive(): Promise<void> {
-    await this.backupOrchestrator.disconnectGoogleDrive();
-    this.driveConnected.set(false);
-    this.accountEmail.set(null);
-    this.hasCachedPass.set(false);
-    this.cloudBackups.set([]);
-    this.toast.show('Google Drive disconnected', 'info');
+    if (this.disconnectingGoogle()) return;
+    this.disconnectingGoogle.set(true);
+    try {
+      await this.backupOrchestrator.disconnectGoogleDrive();
+      this.driveConnected.set(false);
+      this.accountEmail.set(null);
+      this.hasCachedPass.set(false);
+      this.cloudBackups.set([]);
+      this.closeModal();
+      this.toast.show('Google Drive disconnected', 'info');
+    } finally {
+      this.disconnectingGoogle.set(false);
+    }
   }
 
   async clearSavedPassphrase(): Promise<void> {
