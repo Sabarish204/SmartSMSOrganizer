@@ -18,6 +18,9 @@ jobs:
     name: Build & Verify Signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      artifact_name: ${{ steps.verify.outputs.artifact_name }}
+      apk_name: ${{ steps.verify.outputs.apk_name }}
 
     steps:
       - name: Checkout repository
@@ -99,23 +102,42 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./android/gradlew -p android :app:assembleRelease --no-daemon
 
-      - name: Verify Signed Release APK & generate checksum
+      - name: Verify Signed Release APK, version name & checksum
+        id: verify
         shell: bash
         run: |
           set -euo pipefail
           APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_PATH"
 
-          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK_PATH"
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 6
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)".*/\1/p' android/app/build.gradle | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+).*/\1/p' android/app/build.gradle | head -n 1)"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Could not parse versionName/versionCode from android/app/build.gradle"
+            exit 1
+          fi
 
-          APK_SIZE="$(du -h "$APK_PATH" | cut -f1)"
-          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
-          echo "$APK_SHA256  app-release.apk" > SHA256SUMS.txt
+          APK_NAME="SmartSMS-Organizer-v${VERSION_NAME}-b${VERSION_CODE}-release.apk"
+          ARTIFACT_NAME="SmartSMS-Organizer-v${VERSION_NAME}-b${VERSION_CODE}-Signed-Release-APK"
+          mkdir -p dist-apk
+          cp "$APK_PATH" "dist-apk/${APK_NAME}"
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "dist-apk/${APK_NAME}"
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "dist-apk/${APK_NAME}" | head -n 6
+
+          APK_SIZE="$(du -h "dist-apk/${APK_NAME}" | cut -f1)"
+          APK_SHA256="$(sha256sum "dist-apk/${APK_NAME}" | awk '{print $1}')"
+          echo "${APK_SHA256}  ${APK_NAME}" > SHA256SUMS.txt
 
           {
             echo "## SmartSMS Organizer — Signed Release APK"
+            echo "- **Version:** \`v${VERSION_NAME} (build ${VERSION_CODE})\`"
+            echo "- **APK:** \`${APK_NAME}\`"
+            echo "- **Artifact:** \`${ARTIFACT_NAME}\`"
             echo "- **Ref:** \`${{ github.ref }}\`"
             echo "- **Size:** \`$APK_SIZE\`"
             echo "- **SHA-256:** \`$APK_SHA256\`"
@@ -124,9 +146,9 @@ jobs:
       - name: Upload Signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SMS-Organizer-Signed-Release-APK
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: |
-            android/app/build/outputs/apk/release/app-release.apk
+            dist-apk/${{ steps.verify.outputs.apk_name }}
             SHA256SUMS.txt
           retention-days: 30
           if-no-files-found: error
@@ -147,7 +169,7 @@ jobs:
       - name: Download Signed Release APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: SMS-Organizer-Signed-Release-APK
+          name: ${{ needs.build-signed-release.outputs.artifact_name }}
           path: release-assets
 
       - name: Create GitHub Release with APK and checksum
@@ -155,10 +177,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
+          APK_NAME: ${{ needs.build-signed-release.outputs.apk_name }}
         run: |
           set -euo pipefail
           gh release create "$TAG_NAME" \
-            release-assets/app-release.apk \
+            "release-assets/${APK_NAME}" \
             release-assets/SHA256SUMS.txt \
             --title "SmartSMS Organizer $TAG_NAME" \
             --generate-notes

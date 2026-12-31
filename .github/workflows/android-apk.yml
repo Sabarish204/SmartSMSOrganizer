@@ -67,7 +67,8 @@ jobs:
       - name: Build Debug APK
         run: ./android/gradlew -p android :app:assembleDebug --no-daemon
 
-      - name: Verify Debug APK & generate build report
+      - name: Verify Debug APK, version name & generate build report
+        id: verify
         shell: bash
         run: |
           set -euo pipefail
@@ -75,17 +76,34 @@ jobs:
           REPORT_PATH="build-report.txt"
 
           test -f "$APK_PATH"
-          APK_SIZE="$(du -h "$APK_PATH" | cut -f1)"
-          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)".*/\1/p' android/app/build.gradle | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+).*/\1/p' android/app/build.gradle | head -n 1)"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Could not parse versionName/versionCode from android/app/build.gradle"
+            exit 1
+          fi
+
+          APK_NAME="SmartSMS-Organizer-v${VERSION_NAME}-b${VERSION_CODE}-debug.apk"
+          ARTIFACT_NAME="SmartSMS-Organizer-v${VERSION_NAME}-b${VERSION_CODE}-Debug-APK"
+          mkdir -p dist-apk
+          cp "$APK_PATH" "dist-apk/${APK_NAME}"
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+
+          APK_SIZE="$(du -h "dist-apk/${APK_NAME}" | cut -f1)"
+          APK_SHA256="$(sha256sum "dist-apk/${APK_NAME}" | awk '{print $1}')"
 
           BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           echo "Using build-tools: $BUILD_TOOLS_DIR"
 
-          APKSIGNER_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK_PATH")"
-          BADGING_HEAD="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 6)"
+          APKSIGNER_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --verbose "dist-apk/${APK_NAME}")"
+          BADGING_HEAD="$("$BUILD_TOOLS_DIR/aapt2" dump badging "dist-apk/${APK_NAME}" | head -n 6)"
 
           {
             echo "SmartSMS Organizer — Debug APK Build Report"
+            echo "Version: v${VERSION_NAME} (build ${VERSION_CODE})"
+            echo "APK Name: ${APK_NAME}"
             echo "Commit: ${{ github.sha }}"
             echo "Ref: ${{ github.ref }}"
             echo "APK Path: $APK_PATH"
@@ -101,16 +119,18 @@ jobs:
 
           {
             echo "## SmartSMS Organizer — Debug APK"
+            echo "- **Version:** \`v${VERSION_NAME} (build ${VERSION_CODE})\`"
+            echo "- **APK:** \`${APK_NAME}\`"
+            echo "- **Artifact:** \`${ARTIFACT_NAME}\` (14-day retention)"
             echo "- **Size:** \`$APK_SIZE\`"
             echo "- **SHA-256:** \`$APK_SHA256\`"
-            echo "- **Artifact:** \`SMS-Organizer-Debug-APK\` (14-day retention)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SMS-Organizer-Debug-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist-apk/${{ steps.verify.outputs.apk_name }}
           retention-days: 14
           if-no-files-found: error
 
