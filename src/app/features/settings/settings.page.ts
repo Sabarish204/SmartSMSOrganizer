@@ -6,6 +6,7 @@ import {
   LucideBell,
   LucideCloudUpload,
   LucideContrast,
+  LucideDownload,
   LucideFilter,
   LucideFlag,
   LucideInfo,
@@ -16,6 +17,7 @@ import {
   LucideX,
 } from '@lucide/angular';
 import { NOTIFICATION_PLUGIN } from '../../core/native/native-plugins';
+import { AppUpdateService } from '../../core/services/app-update.service';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ThemeService } from '../../core/services/theme.service';
@@ -31,6 +33,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
     LucideFlag,
     LucideRefreshCw,
     LucideCloudUpload,
+    LucideDownload,
     LucideFilter,
     LucideBell,
     LucideArrowLeftRight,
@@ -131,10 +134,16 @@ import { DatabaseService } from '../../data-access/database/database.service';
           <span class="s-label">Privacy &amp; App Lock</span>
         </a>
 
+        <button type="button" class="s-row" [disabled]="appUpdate.checking()" (click)="checkForUpdates()">
+          <svg lucideDownload [size]="21" class="s-ic"></svg>
+          <span class="s-label">Check for updates</span>
+          <span class="s-val">{{ updateStatusLabel() }}</span>
+        </button>
+
         <button type="button" class="s-row" (click)="aboutOpen.set(true)">
           <svg lucideInfo [size]="21" class="s-ic"></svg>
           <span class="s-label">About</span>
-          <span class="s-val">v2.10</span>
+          <span class="s-val">v2.11</span>
         </button>
       </div>
 
@@ -180,7 +189,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
-            <p class="muted-note">Version 2.10 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, custom message rules, fast debounced FTS5 search, and AES-256-GCM encrypted Google Drive backup with confirmation dialogs.</p>
+            <p class="muted-note">Version 2.11 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, custom message rules, fast debounced FTS5 search, AES-256-GCM encrypted Google Drive backup, and built-in GitHub Releases updater.</p>
           </div>
         </div>
       }
@@ -242,6 +251,7 @@ export class SettingsPageComponent implements OnInit {
   readonly theme = inject(ThemeService);
   readonly store = inject(SyntheticDataService);
   readonly smsSync = inject(SmsSyncService);
+  readonly appUpdate = inject(AppUpdateService);
   readonly db = inject(DatabaseService);
   private readonly notifications = inject(NOTIFICATION_PLUGIN);
   private readonly toast = inject(ToastService);
@@ -306,5 +316,20 @@ export class SettingsPageComponent implements OnInit {
     } else if (this.smsSync.lastError()) {
       this.statusOpen.set(true);
     }
+  }
+
+  updateStatusLabel(): string {
+    if (this.appUpdate.checking()) return 'Checking…';
+    const available = this.appUpdate.availableUpdate();
+    if (available) return `v${available.versionName} available`;
+    return this.appUpdate.lastStatusNote() ?? `v${this.appUpdate.installedVersion()}`;
+  }
+
+  async checkForUpdates(): Promise<void> {
+    if (this.appUpdate.availableUpdate()) {
+      this.appUpdate.openPromptIfAvailable();
+      return;
+    }
+    await this.appUpdate.checkForUpdates({ manual: true });
   }
 }

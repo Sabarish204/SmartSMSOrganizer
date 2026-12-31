@@ -20,6 +20,7 @@
   <router-outlet />
 </main>
 <app-toast-host />
+<app-update-dialog />
 @if (!hideBottomNav()) {
   <app-bottom-nav [unreadCount]="store.unreadMessages()" />
 }

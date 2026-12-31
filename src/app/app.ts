@@ -8,6 +8,7 @@ import { NOTIFICATION_PLUGIN } from './core/native/native-plugins';
 import type { NotificationOpenTarget } from './core/native/plugins.types';
 import { AppLockService } from './core/security/app-lock.service';
 import { AppLoggerService } from './core/services/app-logger.service';
+import { AppUpdateService } from './core/services/app-update.service';
 import { SmsSyncService } from './core/services/sms-sync.service';
 import { SyntheticDataService } from './core/services/synthetic-data.service';
 import { ThemeService } from './core/services/theme.service';
@@ -15,11 +16,12 @@ import { DatabaseService } from './data-access/database/database.service';
 import { AppLockOverlayComponent } from './shared/components/app-lock-overlay/app-lock-overlay.component';
 import { BottomNavComponent } from './shared/components/bottom-nav/bottom-nav.component';
 import { ToastHostComponent } from './shared/components/toast-host/toast-host.component';
+import { UpdateDialogComponent } from './shared/components/update-dialog/update-dialog.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet, BottomNavComponent, ToastHostComponent, AppLockOverlayComponent],
+  imports: [RouterOutlet, BottomNavComponent, ToastHostComponent, AppLockOverlayComponent, UpdateDialogComponent],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -32,6 +34,7 @@ export class App implements OnInit, OnDestroy {
   readonly smsSync = inject(SmsSyncService);
   private readonly notifications = inject(NOTIFICATION_PLUGIN);
   private readonly backupOrchestrator = inject(BackupOrchestratorService);
+  private readonly appUpdate = inject(AppUpdateService);
   private readonly appLock = inject(AppLockService);
   private readonly logger = inject(AppLoggerService);
   readonly store = inject(SyntheticDataService);
@@ -152,6 +155,8 @@ export class App implements OnInit, OnDestroy {
       }
       // Fire silent scheduled encrypted Google Drive backup if due & configured.
       void this.backupOrchestrator.maybeRunScheduledAutoBackup();
+      // Quietly check GitHub Releases (throttled to once every 24h) & clear stale APK cache.
+      void this.appUpdate.initOnLaunch();
     }
 
     this.logger.info('App', 'Initialized', {

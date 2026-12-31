@@ -209,3 +209,25 @@ export interface GoogleAuthPluginContract {
   authorize(): Promise<{ accessToken: string }>;
   getAccessTokenSilent(): Promise<{ accessToken: string }>;
 }
+
+export interface UpdateProgressEvent {
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  phase: 'downloading' | 'verifying' | 'installing';
+}
+
+export interface AppUpdaterPluginContract {
+  canInstallPackages(): Promise<{ granted: boolean }>;
+  openInstallPermissionSettings(): Promise<{ opened: boolean }>;
+  downloadAndInstall(options: {
+    apkUrl: string;
+    fileName: string;
+    expectedSha256?: string;
+  }): Promise<{ started: boolean; sha256: string }>;
+  clearCachedUpdates(): Promise<{ cleared: boolean }>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: UpdateProgressEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}

@@ -1,6 +1,7 @@
 import { InjectionToken } from '@angular/core';
 import { registerPlugin } from '@capacitor/core';
 import type {
+  AppUpdaterPluginContract,
   DeviceInfoPluginContract,
   GoogleAuthPluginContract,
   MediaPickerPluginContract,
@@ -200,5 +201,25 @@ export const GOOGLE_AUTH_PLUGIN = new InjectionToken<GoogleAuthPluginContract>(
   {
     providedIn: 'root',
     factory: () => guardPluginProxy(GoogleAuthNative),
+  }
+);
+
+export const AppUpdaterNative = registerPlugin<AppUpdaterPluginContract>('AppUpdater', {
+  web: async () => ({
+    canInstallPackages: async () => ({ granted: false }),
+    openInstallPermissionSettings: async () => ({ opened: false }),
+    downloadAndInstall: async () => {
+      throw new Error('In-app APK installation is available on Android device');
+    },
+    clearCachedUpdates: async () => ({ cleared: true }),
+    addListener: async () => ({ remove: async () => undefined }),
+  }),
+});
+
+export const APP_UPDATER_PLUGIN = new InjectionToken<AppUpdaterPluginContract>(
+  'APP_UPDATER_PLUGIN',
+  {
+    providedIn: 'root',
+    factory: () => guardPluginProxy(AppUpdaterNative),
   }
 );

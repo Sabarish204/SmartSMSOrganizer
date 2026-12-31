@@ -3,6 +3,7 @@ package com.smartsms.organizer;
 import android.content.Intent;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
+import com.smartsms.organizer.nativeplugins.AppUpdaterPlugin;
 import com.smartsms.organizer.nativeplugins.DeviceInfoPlugin;
 import com.smartsms.organizer.nativeplugins.GoogleAuthPlugin;
 import com.smartsms.organizer.nativeplugins.MediaPickerPlugin;
@@ -28,6 +29,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceInfoPlugin.class);
         registerPlugin(MediaPickerPlugin.class);
         registerPlugin(GoogleAuthPlugin.class);
+        registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         handleNotificationIntent(getIntent());
     }
