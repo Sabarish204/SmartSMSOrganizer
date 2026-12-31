@@ -199,6 +199,16 @@ const QUICK_REPLIES = [
       }
 
       <div #messagesScroll class="messages-scroll" (scroll)="onMessagesScroll()">
+        @if (hasOlderMessages()) {
+          <button
+            type="button"
+            class="load-older-btn"
+            [disabled]="loadingOlder()"
+            (click)="loadOlderMessages()"
+          >
+            {{ loadingOlder() ? 'Loading older messages…' : 'Load older messages (' + olderRemaining() + ' more)' }}
+          </button>
+        }
         @for (group of groupedMessages(); track group.dateKey) {
           <div class="date-pill" role="separator">{{ group.label }}</div>
           @for (msg of group.messages; track msg.id) {
@@ -499,6 +509,7 @@ const QUICK_REPLIES = [
     .contact-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 4px; }
     .contact-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 8px; border: none; border-bottom: 1px solid var(--divider); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
     .contact-item span, .empty-note { font-size: 12px; color: var(--text-secondary); }
+    .load-older-btn { align-self: center; margin: 6px 0 8px; padding: 6px 14px; border-radius: 9999px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
   `,
 })
 export class ConversationPageComponent implements OnInit {
@@ -538,9 +549,40 @@ export class ConversationPageComponent implements OnInit {
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
   private longPressTriggered = false;
 
+  private readonly threadPageSize = 200;
+  private readonly dbMessages = signal<SmsMessageItem[] | null>(null);
+  private readonly dbTotalCount = signal(0);
+  private readonly deletedIds = signal<Set<number>>(new Set());
+  readonly loadingOlder = signal(false);
+
   readonly convId = computed(() => Number(this.id()));
   readonly conversation = computed(() => this.store.getConversation(this.convId()));
-  readonly threadMessages = computed(() => this.store.getMessagesForConversation(this.convId()));
+  readonly threadMessages = computed(() => {
+    const dbList = this.dbMessages();
+    const deleted = this.deletedIds();
+    const live = this.store.getMessagesForConversation(this.convId());
+    if (dbList === null) {
+      return deleted.size === 0 ? live : live.filter((m) => !deleted.has(m.id));
+    }
+    const byId = new Map<number, SmsMessageItem>();
+    for (const m of dbList) {
+      if (!deleted.has(m.id)) byId.set(m.id, m);
+    }
+    // Merge any newer/updated in-memory messages (e.g. just received or sent while thread is open).
+    for (const m of live) {
+      if (!deleted.has(m.id)) byId.set(m.id, m);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id);
+  });
+  readonly hasOlderMessages = computed(() => {
+    const dbList = this.dbMessages();
+    return dbList !== null && dbList.length < this.dbTotalCount();
+  });
+  readonly olderRemaining = computed(() => {
+    const dbList = this.dbMessages();
+    if (dbList === null) return 0;
+    return Math.max(0, this.dbTotalCount() - dbList.length);
+  });
 
   readonly groupedMessages = computed<MessageDateGroup[]>(() => {
     const groups: MessageDateGroup[] = [];
@@ -591,7 +633,55 @@ export class ConversationPageComponent implements OnInit {
       void this.smsSync.markConversationRead(conv.id);
     }
     void this.loadSims();
+    void this.loadInitialThreadFromDb();
     this.scrollToBottom();
+  }
+
+  private async loadInitialThreadFromDb(): Promise<void> {
+    if (!Capacitor.isNativePlatform() || this.db.status() !== 'ready') return;
+    const convId = this.convId();
+    try {
+      const page = await this.smsSync.loadConversationMessages(convId, this.threadPageSize, 0);
+      if (this.convId() !== convId) return;
+      this.dbMessages.set(page.items);
+      this.dbTotalCount.set(page.total);
+      this.scrollToBottom();
+    } catch {
+      // Keep in-memory thread fallback if direct SQLite read fails.
+    }
+  }
+
+  async loadOlderMessages(): Promise<void> {
+    if (this.loadingOlder() || !this.hasOlderMessages()) return;
+    const current = this.dbMessages() ?? [];
+    const convId = this.convId();
+    const el = this.messagesScroll?.nativeElement;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+
+    this.loadingOlder.set(true);
+    try {
+      const page = await this.smsSync.loadConversationMessages(
+        convId,
+        this.threadPageSize,
+        current.length
+      );
+      if (this.convId() !== convId) return;
+      const merged = new Map<number, SmsMessageItem>();
+      for (const m of page.items) merged.set(m.id, m);
+      for (const m of current) merged.set(m.id, m);
+      this.dbMessages.set(
+        Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id)
+      );
+      this.dbTotalCount.set(page.total);
+      setTimeout(() => {
+        if (el) {
+          el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+        }
+      }, 0);
+    } finally {
+      this.loadingOlder.set(false);
+    }
   }
 
   onMessagesScroll(): void {
@@ -678,10 +768,17 @@ export class ConversationPageComponent implements OnInit {
     const sel = this.selectedMessagesList();
     if (sel.length === 0) return;
     const shouldStar = !sel.every((m) => m.isStarred);
+    const changed = new Set<number>();
     for (const msg of sel) {
       if (msg.isStarred !== shouldStar) {
         this.store.toggleStarMessage(msg.id);
+        changed.add(msg.id);
       }
+    }
+    if (changed.size > 0) {
+      this.dbMessages.update((list) =>
+        list ? list.map((m) => (changed.has(m.id) ? { ...m, isStarred: shouldStar } : m)) : null
+      );
     }
     this.toast.show(
       shouldStar ? `Starred ${sel.length} message(s)` : `Unstarred ${sel.length} message(s)`,
@@ -692,7 +789,11 @@ export class ConversationPageComponent implements OnInit {
 
   toggleStarSingle(msg: SmsMessageItem): void {
     this.store.toggleStarMessage(msg.id);
-    const updated = this.store.messages().find((m) => m.id === msg.id) ?? null;
+    const nextStar = !msg.isStarred;
+    this.dbMessages.update((list) =>
+      list ? list.map((m) => (m.id === msg.id ? { ...m, isStarred: nextStar } : m)) : null
+    );
+    const updated = this.threadMessages().find((m) => m.id === msg.id) ?? null;
     this.detailsMessage.set(updated);
   }
 
@@ -811,7 +912,14 @@ export class ConversationPageComponent implements OnInit {
 
   changeCategory(messageId: number, categoryId: CategoryId): void {
     this.store.overrideMessageCategory(messageId, categoryId);
-    const updated = this.store.messages().find((m) => m.id === messageId) ?? null;
+    this.dbMessages.update((list) =>
+      list
+        ? list.map((m) =>
+            m.id === messageId ? { ...m, categoryId, categorySource: 'manual' } : m
+          )
+        : null
+    );
+    const updated = this.threadMessages().find((m) => m.id === messageId) ?? null;
     this.detailsMessage.set(updated);
     this.toast.show('Category updated', 'success');
   }
@@ -972,6 +1080,13 @@ export class ConversationPageComponent implements OnInit {
         // Proceed with UI removal.
       }
     }
+    this.deletedIds.update((prev) => {
+      const next = new Set(prev);
+      next.add(msg.id);
+      return next;
+    });
+    this.dbMessages.update((list) => (list ? list.filter((m) => m.id !== msg.id) : null));
+    this.dbTotalCount.update((c) => Math.max(0, c - 1));
     this.store.deleteMessage(msg.id);
   }
 

@@ -832,7 +832,7 @@ export class MessagesPageComponent implements AfterViewInit, OnDestroy {
       this.toast.show('Messages refreshed', 'success');
       return;
     }
-    const res = await this.smsSync.requestPermissionsAndSync(10000, 250, true);
+    const res = await this.smsSync.requestPermissionsAndSync(null, 500, true);
     this.toast.show(
       res.inserted > 0 ? `Imported ${res.inserted} new SMS` : 'Messages are up to date',
       'success'

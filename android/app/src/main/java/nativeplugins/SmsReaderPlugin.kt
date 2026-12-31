@@ -85,17 +85,32 @@ class SmsReaderPlugin : Plugin() {
         val limit = call.getInt("limit", 100)?.coerceIn(1, 500) ?: 100
         val offset = call.getInt("offset", 0)?.coerceAtLeast(0) ?: 0
         val sinceTs = call.getLong("sinceTimestampMs")
+        val beforeTs = call.getLong("beforeTimestampMs")
+        val beforeId = call.getLong("beforeSystemId")
+        val includeTotal = call.getBoolean("includeTotal", true) ?: true
         val threadId = call.getLong("threadId")
+        val useKeyset = beforeTs != null && beforeTs > 0L
 
         scope.launch {
             try {
                 val selectionParts = mutableListOf<String>()
                 val selectionArgs = mutableListOf<String>()
-                if (sinceTs != null && sinceTs > 0) {
+                if (sinceTs != null && sinceTs > 0L) {
                     selectionParts.add("${Telephony.Sms.DATE} > ?")
                     selectionArgs.add(sinceTs.toString())
                 }
-                if (threadId != null && threadId > 0) {
+                if (useKeyset) {
+                    if (beforeId != null && beforeId > 0L) {
+                        selectionParts.add("(${Telephony.Sms.DATE} < ? OR (${Telephony.Sms.DATE} = ? AND ${Telephony.Sms._ID} < ?))")
+                        selectionArgs.add(beforeTs.toString())
+                        selectionArgs.add(beforeTs.toString())
+                        selectionArgs.add(beforeId.toString())
+                    } else {
+                        selectionParts.add("${Telephony.Sms.DATE} < ?")
+                        selectionArgs.add(beforeTs.toString())
+                    }
+                }
+                if (threadId != null && threadId > 0L) {
                     selectionParts.add("${Telephony.Sms.THREAD_ID} = ?")
                     selectionArgs.add(threadId.toString())
                 }
@@ -118,24 +133,21 @@ class SmsReaderPlugin : Plugin() {
 
                 val messages = JSArray()
                 var total = 0
+                var hasMore = false
+                var lastTs = 0L
+                var lastId = 0L
+                val effectiveOffset = if (useKeyset) 0 else offset
                 // Avoid SQL LIMIT/OFFSET in sortOrder: Android 11+ / OxygenOS TelephonyProvider rejects it on some devices.
                 context.contentResolver.query(
                     Telephony.Sms.CONTENT_URI,
                     projection,
                     selection,
                     args,
-                    "${Telephony.Sms.DATE} DESC"
+                    "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC"
                 )?.use { cursor ->
-                    total = cursor.count
-                    if (offset >= total) {
-                        call.resolve(JSObject().apply {
-                            put("messages", messages)
-                            put("totalCount", total)
-                            put("hasMore", false)
-                        })
-                        return@launch
+                    if (includeTotal && !useKeyset) {
+                        total = cursor.count
                     }
-
                     val idIdx = cursor.getColumnIndex(Telephony.Sms._ID)
                     val threadIdx = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
                     val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
@@ -147,20 +159,25 @@ class SmsReaderPlugin : Plugin() {
                     val typeIdx = cursor.getColumnIndex(Telephony.Sms.TYPE)
                     val subIdx = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
 
-                    if (cursor.moveToPosition(offset)) {
+                    val moved = if (effectiveOffset == 0) cursor.moveToFirst() else cursor.moveToPosition(effectiveOffset)
+                    if (moved) {
                         var readCount = 0
                         do {
                             val type = if (typeIdx >= 0 && !cursor.isNull(typeIdx)) cursor.getInt(typeIdx) else Telephony.Sms.MESSAGE_TYPE_INBOX
                             val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
                                 type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
                                 type == Telephony.Sms.MESSAGE_TYPE_QUEUED
+                            val msgId = if (idIdx >= 0 && !cursor.isNull(idIdx)) cursor.getLong(idIdx) else 0L
+                            val msgTs = if (dateIdx >= 0 && !cursor.isNull(dateIdx)) cursor.getLong(dateIdx) else 0L
+                            lastId = msgId
+                            lastTs = msgTs
                             val item = JSObject().apply {
-                                put("systemId", if (idIdx >= 0 && !cursor.isNull(idIdx)) cursor.getLong(idIdx) else 0L)
+                                put("systemId", msgId)
                                 put("threadId", if (threadIdx >= 0 && !cursor.isNull(threadIdx)) cursor.getLong(threadIdx) else 0L)
                                 put("address", if (addrIdx >= 0 && !cursor.isNull(addrIdx)) cursor.getString(addrIdx) ?: "Unknown" else "Unknown")
                                 put("body", if (bodyIdx >= 0 && !cursor.isNull(bodyIdx)) cursor.getString(bodyIdx) ?: "" else "")
                                 put("direction", if (isOutgoing) "outgoing" else "incoming")
-                                put("timestampMs", if (dateIdx >= 0 && !cursor.isNull(dateIdx)) cursor.getLong(dateIdx) else 0L)
+                                put("timestampMs", msgTs)
                                 val sentMs = if (sentIdx >= 0 && !cursor.isNull(sentIdx)) cursor.getLong(sentIdx) else 0L
                                 if (sentMs > 0) put("dateSentMs", sentMs)
                                 put("isRead", readIdx >= 0 && !cursor.isNull(readIdx) && cursor.getInt(readIdx) == 1)
@@ -180,14 +197,22 @@ class SmsReaderPlugin : Plugin() {
                             }
                             messages.put(item)
                             readCount += 1
-                        } while (readCount < limit && cursor.moveToNext())
+                            if (readCount >= limit) {
+                                hasMore = cursor.moveToNext()
+                                break
+                            }
+                        } while (cursor.moveToNext())
                     }
                 }
 
                 call.resolve(JSObject().apply {
                     put("messages", messages)
                     put("totalCount", total)
-                    put("hasMore", offset + messages.length() < total)
+                    put("hasMore", hasMore)
+                    if (lastTs > 0L) {
+                        put("nextBeforeTimestampMs", lastTs)
+                        if (lastId > 0L) put("nextBeforeSystemId", lastId)
+                    }
                 })
             } catch (e: SecurityException) {
                 call.reject("READ_SMS permission denied", "PERMISSION_DENIED", e)

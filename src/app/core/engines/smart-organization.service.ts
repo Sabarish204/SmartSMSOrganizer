@@ -14,6 +14,11 @@ export interface OrganizedIngestResult {
   classification: ClassificationResult;
 }
 
+export interface PreloadedClassificationContext {
+  blockedSenders: Set<string>;
+  userRules: ClassificationRuleRow[];
+}
+
 /**
  * Orchestrates 100% offline SMS categorization, OTP extraction, transaction parsing,
  * and safe user-correction persistence via SQLite repositories.
@@ -25,19 +30,27 @@ export class SmartOrganizationService {
   private readonly settingsRepo = inject(SettingsRepository);
   private readonly smsDao = inject(SmsMessageDao);
 
-  async classifyAndIngest(
-    req: IngestSmsRequest,
-    isSavedContact = false
-  ): Promise<OrganizedIngestResult> {
+  async loadClassificationContext(): Promise<PreloadedClassificationContext> {
     const [blockedList, userRules] = await Promise.all([
       this.settingsRepo.getBlockedSenders(),
       this.settingsRepo.getEnabledRules(),
     ]);
-    const blockedSet = new Set(blockedList.map((b) => b.address_normalized));
+    return {
+      blockedSenders: new Set(blockedList.map((b) => b.address_normalized)),
+      userRules,
+    };
+  }
+
+  async classifyAndIngest(
+    req: IngestSmsRequest,
+    isSavedContact = false,
+    preloaded?: PreloadedClassificationContext
+  ): Promise<OrganizedIngestResult> {
+    const ctx = preloaded ?? (await this.loadClassificationContext());
 
     const classification = classifySms(req.address, req.body, {
-      blockedSenders: blockedSet,
-      userRules,
+      blockedSenders: ctx.blockedSenders,
+      userRules: ctx.userRules,
       isSavedContact,
     });
 

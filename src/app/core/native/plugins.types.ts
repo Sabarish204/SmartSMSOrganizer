@@ -30,8 +30,17 @@ export interface SmsReaderPluginContract {
     limit: number;
     offset?: number;
     sinceTimestampMs?: number;
+    beforeTimestampMs?: number;
+    beforeSystemId?: number;
+    includeTotal?: boolean;
     threadId?: number;
-  }): Promise<{ messages: SystemSmsRecord[]; hasMore: boolean; totalCount: number }>;
+  }): Promise<{
+    messages: SystemSmsRecord[];
+    hasMore: boolean;
+    totalCount: number;
+    nextBeforeTimestampMs?: number;
+    nextBeforeSystemId?: number;
+  }>;
   resolveContacts(options: {
     phoneNumbers: string[];
   }): Promise<{ contacts: Record<string, { displayName: string; photoUri?: string }> }>;

@@ -39,6 +39,7 @@ export interface SyncResult {
   processed: number;
   inserted: number;
   duplicates: number;
+  completed?: boolean;
 }
 
 const AVATAR_PALETTE = [
@@ -110,7 +111,7 @@ export class SmsSyncService {
 
   /**
    * Called once on native Android startup after SQLite initialization.
-   * Shows the top sync banner ONLY on first-ever sync; subsequent launches sync silently.
+   * Shows the top sync banner ONLY on first-ever sync (or when finishing a previously capped >10k inbox).
    */
   async initializeAndSyncOnLaunch(): Promise<void> {
     if (!Capacitor.isNativePlatform()) return;
@@ -123,20 +124,21 @@ export class SmsSyncService {
     }
 
     const showBanner = !this.hasCompletedInitialSync();
-    await this.requestPermissionsAndSync(10000, 250, showBanner);
+    await this.requestPermissionsAndSync(null, 500, showBanner);
   }
 
   /**
-   * Requests SMS, Contacts, and Notification permissions, reads existing device SMS,
-   * resolves contact names, persists organized records in SQLite, and refreshes UI state.
+   * Requests SMS, Contacts, and Notification permissions, reads ALL existing device SMS
+   * (unless a finite maxMessages cap is explicitly passed), resolves contact names,
+   * persists organized records in SQLite, and refreshes UI state.
    */
   async requestPermissionsAndSync(
-    maxMessages = 10000,
-    pageSize = 250,
+    maxMessages: number | null = null,
+    pageSize = 500,
     showBanner = true
   ): Promise<SyncResult> {
     if (!Capacitor.isNativePlatform()) {
-      return { processed: 0, inserted: 0, duplicates: 0 };
+      return { processed: 0, inserted: 0, duplicates: 0, completed: true };
     }
 
     this.lastError.set(null);
@@ -190,7 +192,9 @@ export class SmsSyncService {
       if (!ranFullReclass && resolvedConvIds.length > 0) {
         await this.reclassifyConversations(resolvedConvIds);
       }
-      this.markInitialSyncDone();
+      if (result.completed !== false) {
+        this.markInitialSyncDone();
+      }
       this.lastResumeRefreshAt = Date.now();
       await this.hydrateStoreFromDatabase();
       return result;
@@ -364,14 +368,18 @@ export class SmsSyncService {
   }
 
   async importSystemMessages(
-    maxMessages = 10000,
-    pageSize = 250,
+    maxMessages: number | null = null,
+    pageSize = 500,
     showBanner = true
   ): Promise<SyncResult> {
-    if (this.isSyncing()) return { processed: 0, inserted: 0, duplicates: 0 };
+    if (this.isSyncing()) return { processed: 0, inserted: 0, duplicates: 0, completed: false };
+    const hasCap = maxMessages !== null && Number.isFinite(maxMessages) && maxMessages > 0;
+    const cap = hasCap ? Math.floor(maxMessages) : Number.POSITIVE_INFINITY;
+    let bannerVisible = showBanner;
+
     this.isSyncing.set(true);
-    this.showSyncBanner.set(showBanner);
-    this.syncLabel.set(maxMessages <= 500 ? 'Checking for new messages…' : 'Synchronizing messages…');
+    this.showSyncBanner.set(bannerVisible);
+    this.syncLabel.set(hasCap && cap <= 500 ? 'Checking for new messages…' : 'Synchronizing messages…');
     this.importedCount.set(0);
     this.syncTotal.set(0);
 
@@ -382,59 +390,137 @@ export class SmsSyncService {
     try {
       const perms = await this.reader.checkPermissions();
       if (perms.readSms !== 'granted') {
-        return { processed: 0, inserted: 0, duplicates: 0 };
+        return { processed: 0, inserted: 0, duplicates: 0, completed: false };
       }
 
+      let localCount = 0;
+      if (!hasCap && !bannerVisible && this.db.status() === 'ready') {
+        try {
+          const cntRows = await this.db.query<{ cnt: number }>(
+            'SELECT COUNT(*) AS cnt FROM sms_messages WHERE is_deleted_local = 0'
+          );
+          localCount = cntRows[0]?.cnt ?? 0;
+        } catch {
+          localCount = 0;
+        }
+      }
+
+      const classificationCtx = await this.organizer.loadClassificationContext();
       let offset = 0;
       let hasMore = true;
+      let useKeyset = false;
+      let beforeTimestampMs: number | undefined;
+      let beforeSystemId: number | undefined;
+      let hydratedFirstBatch = false;
 
-      while (hasMore && processed < maxMessages) {
-        const batch = await this.reader.getMessages({ limit: pageSize, offset });
-        if (batch.totalCount > 0) {
-          this.syncTotal.set(Math.min(batch.totalCount, maxMessages));
-        }
-        for (const msg of batch.messages) {
-          const outcome = await this.organizer.classifyAndIngest({
-            systemSmsId: msg.systemId,
-            systemThreadId: msg.threadId,
-            address: msg.address,
-            body: msg.body,
-            direction: msg.direction,
-            status: msg.status,
-            simSubId: msg.subId ?? null,
-            timestampMs: msg.timestampMs,
-            dateSentMs: msg.dateSentMs ?? null,
-            isRead: msg.isRead,
+      while (hasMore && processed < cap) {
+        const remaining = hasCap ? cap - processed : pageSize;
+        const batchLimit = Math.max(1, Math.min(pageSize, remaining));
+
+        let batch;
+        if (useKeyset && beforeTimestampMs) {
+          try {
+            batch = await this.reader.getMessages({
+              limit: batchLimit,
+              beforeTimestampMs,
+              beforeSystemId,
+              includeTotal: false,
+            });
+          } catch {
+            // Fall back to offset pagination if device TelephonyProvider rejects keyset selection.
+            useKeyset = false;
+            batch = await this.reader.getMessages({
+              limit: batchLimit,
+              offset,
+              includeTotal: false,
+            });
+          }
+        } else {
+          batch = await this.reader.getMessages({
+            limit: batchLimit,
+            offset,
+            includeTotal: offset === 0,
           });
+        }
+
+        if (batch.totalCount > 0) {
+          const targetTotal = hasCap ? Math.min(batch.totalCount, cap) : batch.totalCount;
+          this.syncTotal.set(targetTotal);
+          // Reveal banner once for users upgrading from v2.15 who were capped at 10,000 SMS.
+          if (!hasCap && !bannerVisible && localCount >= 9900 && batch.totalCount > localCount) {
+            bannerVisible = true;
+            this.showSyncBanner.set(true);
+            this.syncLabel.set('Synchronizing older messages…');
+          }
+        }
+
+        for (const msg of batch.messages) {
+          const outcome = await this.organizer.classifyAndIngest(
+            {
+              systemSmsId: msg.systemId,
+              systemThreadId: msg.threadId,
+              address: msg.address,
+              body: msg.body,
+              direction: msg.direction,
+              status: msg.status,
+              simSubId: msg.subId ?? null,
+              timestampMs: msg.timestampMs,
+              dateSentMs: msg.dateSentMs ?? null,
+              isRead: msg.isRead,
+            },
+            false,
+            classificationCtx
+          );
           processed += 1;
           if (outcome.duplicate) duplicates += 1;
           else if (outcome.messageId !== null) inserted += 1;
         }
+
         hasMore = batch.hasMore;
         offset += batch.messages.length;
         this.importedCount.set(processed);
 
+        if (
+          batch.nextBeforeTimestampMs &&
+          batch.nextBeforeTimestampMs > 0 &&
+          (batch.nextBeforeTimestampMs !== beforeTimestampMs ||
+            batch.nextBeforeSystemId !== beforeSystemId)
+        ) {
+          beforeTimestampMs = batch.nextBeforeTimestampMs;
+          beforeSystemId = batch.nextBeforeSystemId;
+          useKeyset = true;
+        } else if (useKeyset) {
+          // Guard against stalled cursor loops on unexpected provider results.
+          hasMore = false;
+        }
+
         // Hydrate early after first batch so user sees real messages immediately.
         if (
           Capacitor.isNativePlatform() &&
-          processed <= pageSize &&
+          !hydratedFirstBatch &&
           processed > 0 &&
-          (showBanner || inserted > 0)
+          (bannerVisible || inserted > 0)
         ) {
+          hydratedFirstBatch = true;
           await this.hydrateStoreFromDatabase();
         }
         if (batch.messages.length === 0) break;
       }
 
+      const completed = !hasMore || processed >= cap;
       this.lastSyncAt.set(Date.now());
-      this.logger.info('SmsSync', 'System import completed', { processed, inserted, duplicates });
+      this.logger.info('SmsSync', 'System import completed', {
+        processed,
+        inserted,
+        duplicates,
+        completed,
+      });
+      return { processed, inserted, duplicates, completed };
     } finally {
       this.isSyncing.set(false);
       this.showSyncBanner.set(false);
       this.syncTotal.set(0);
     }
-
-    return { processed, inserted, duplicates };
   }
 
   async handleIncomingEvent(
@@ -580,15 +666,20 @@ export class SmsSyncService {
     const [convRows, msgRows, txRows, remRows, blockedRows, ruleRows, starredRows] =
       await Promise.all([
         this.db.query<ConversationRow>(
-          'SELECT * FROM conversations ORDER BY is_pinned DESC, last_message_at DESC LIMIT 1000'
+          'SELECT * FROM conversations ORDER BY is_pinned DESC, last_message_at DESC'
         ),
+        // Keep RAM lean with the newest 10,000 SMS; older messages stay in SQLite and load on demand
+        // when opening any conversation, running global search, or exporting backups.
         this.db.query<SmsMessageRow>(
           'SELECT * FROM sms_messages WHERE is_deleted_local = 0 ORDER BY timestamp_ms DESC LIMIT 10000'
         ),
-        this.db.query<TransactionRow>(
-          'SELECT * FROM transactions ORDER BY tx_timestamp_ms DESC LIMIT 2000'
+        this.db.query<TransactionRow & { conv_id: number | null }>(
+          `SELECT t.*, m.conversation_id AS conv_id
+           FROM transactions t
+           LEFT JOIN sms_messages m ON m.id = t.message_id
+           ORDER BY t.tx_timestamp_ms DESC`
         ),
-        this.db.query<ReminderRow>('SELECT * FROM reminders ORDER BY due_at_ms ASC LIMIT 500'),
+        this.db.query<ReminderRow>('SELECT * FROM reminders ORDER BY due_at_ms ASC'),
         this.db.query<BlockedSenderRow>('SELECT * FROM blocked_senders ORDER BY blocked_at DESC'),
         this.db.query<ClassificationRuleRow>(
           'SELECT * FROM classification_rules ORDER BY priority DESC'
@@ -626,36 +717,14 @@ export class SmsSyncService {
       };
     });
 
-    const messages: SmsMessageItem[] = msgRows.map((m) => ({
-      id: m.id,
-      conversationId: m.conversation_id,
-      address: m.address,
-      body: m.body,
-      direction: m.direction,
-      timestampMs: m.timestamp_ms,
-      isRead: m.is_read === 1,
-      isStarred: starredIds.has(m.id),
-      categoryId: normalizeCategory(m.category_id),
-      categorySource:
-        m.category_source === 'manual'
-          ? 'manual'
-          : m.category_source === 'user_rule'
-            ? 'user_rule'
-            : 'rule',
-      simSlot: m.sim_slot_index === 1 ? 1 : 0,
-      simLabel: m.sim_slot_index === 1 ? 'SIM 2' : 'SIM 1',
-      status:
-        m.status === 'sent' || m.status === 'delivered' || m.status === 'failed'
-          ? m.status
-          : 'received',
-      otpCode: m.otp_code ?? undefined,
-      transactionId: msgToTx.get(m.id),
-    }));
+    const messages: SmsMessageItem[] = msgRows.map((m) =>
+      mapSmsRow(m, starredIds, msgToTx)
+    );
 
     const transactions: TransactionItem[] = txRows.map((t) => ({
       id: t.id,
       messageId: t.message_id,
-      conversationId: msgToConv.get(t.message_id) ?? 0,
+      conversationId: t.conv_id ?? msgToConv.get(t.message_id) ?? 0,
       txType: normalizeTxType(t.tx_type),
       amountMinor: t.amount_minor,
       currency: 'INR',
@@ -711,31 +780,95 @@ export class SmsSyncService {
     });
   }
 
+  /**
+   * Loads messages for a single conversation directly from SQLite (chronological order),
+   * including older messages beyond the 10,000-row in-memory store window.
+   */
+  async loadConversationMessages(
+    conversationId: number,
+    limit = 200,
+    offset = 0
+  ): Promise<{ items: SmsMessageItem[]; total: number; hasMore: boolean }> {
+    if (this.db.status() !== 'ready') {
+      const mem = this.store.getMessagesForConversation(conversationId);
+      return { items: mem, total: mem.length, hasMore: false };
+    }
+
+    const [countRows, rows, starredRows, txRows] = await Promise.all([
+      this.db.query<{ cnt: number }>(
+        'SELECT COUNT(*) AS cnt FROM sms_messages WHERE conversation_id = ? AND is_deleted_local = 0',
+        [conversationId]
+      ),
+      this.db.query<SmsMessageRow>(
+        `SELECT * FROM sms_messages
+         WHERE conversation_id = ? AND is_deleted_local = 0
+         ORDER BY timestamp_ms DESC, id DESC
+         LIMIT ? OFFSET ?`,
+        [conversationId, limit, offset]
+      ),
+      this.db.query<{ message_id: number }>(
+        `SELECT s.message_id FROM starred_messages s
+         INNER JOIN sms_messages m ON m.id = s.message_id
+         WHERE m.conversation_id = ?`,
+        [conversationId]
+      ),
+      this.db.query<{ id: number; message_id: number }>(
+        `SELECT t.id, t.message_id FROM transactions t
+         INNER JOIN sms_messages m ON m.id = t.message_id
+         WHERE m.conversation_id = ?`,
+        [conversationId]
+      ),
+    ]);
+
+    const total = countRows[0]?.cnt ?? 0;
+    const starredIds = new Set(starredRows.map((r) => r.message_id));
+    const msgToTx = new Map<number, number>();
+    for (const t of txRows) msgToTx.set(t.message_id, t.id);
+
+    const items = rows
+      .map((m) => mapSmsRow(m, starredIds, msgToTx))
+      .reverse();
+
+    return {
+      items,
+      total,
+      hasMore: offset + rows.length < total,
+    };
+  }
+
   private async syncContactNames(): Promise<number[]> {
     const resolvedConvIds: number[] = [];
     try {
       const perms = await this.reader.checkPermissions();
       if (perms.readContacts !== 'granted') return resolvedConvIds;
 
-      const rows = await this.db.query<{ id: number; sender_address: string }>(
-        `SELECT id, sender_address FROM conversations
-         WHERE (display_name IS NULL OR display_name = '')
-         LIMIT 1000`
-      );
-      if (rows.length === 0) return resolvedConvIds;
+      const PAGE_SIZE = 500;
+      let lastId = 0;
+      while (true) {
+        const rows = await this.db.query<{ id: number; sender_address: string }>(
+          `SELECT id, sender_address FROM conversations
+           WHERE (display_name IS NULL OR display_name = '') AND id > ?
+           ORDER BY id ASC
+           LIMIT ?`,
+          [lastId, PAGE_SIZE]
+        );
+        if (rows.length === 0) break;
 
-      const addresses = Array.from(new Set(rows.map((r) => r.sender_address)));
-      const { contacts } = await this.reader.resolveContacts({ phoneNumbers: addresses });
+        lastId = rows[rows.length - 1].id;
+        const addresses = Array.from(new Set(rows.map((r) => r.sender_address)));
+        const { contacts } = await this.reader.resolveContacts({ phoneNumbers: addresses });
 
-      for (const row of rows) {
-        const match = contacts[row.sender_address];
-        if (match?.displayName) {
-          await this.db.run('UPDATE conversations SET display_name = ? WHERE id = ?', [
-            match.displayName,
-            row.id,
-          ]);
-          resolvedConvIds.push(row.id);
+        for (const row of rows) {
+          const match = contacts[row.sender_address];
+          if (match?.displayName) {
+            await this.db.run('UPDATE conversations SET display_name = ? WHERE id = ?', [
+              match.displayName,
+              row.id,
+            ]);
+            resolvedConvIds.push(row.id);
+          }
         }
+        if (rows.length < PAGE_SIZE) break;
       }
     } catch {
       // Optional contact enrichment failure should never block inbox hydration.
@@ -897,6 +1030,38 @@ export class SmsSyncService {
 
 function normalizeCategory(raw: string): CategoryId {
   return VALID_CATEGORIES.has(raw as CategoryId) ? (raw as CategoryId) : 'unknown';
+}
+
+function mapSmsRow(
+  m: SmsMessageRow,
+  starredIds: Set<number>,
+  msgToTx: Map<number, number>
+): SmsMessageItem {
+  return {
+    id: m.id,
+    conversationId: m.conversation_id,
+    address: m.address,
+    body: m.body,
+    direction: m.direction,
+    timestampMs: m.timestamp_ms,
+    isRead: m.is_read === 1,
+    isStarred: starredIds.has(m.id),
+    categoryId: normalizeCategory(m.category_id),
+    categorySource:
+      m.category_source === 'manual'
+        ? 'manual'
+        : m.category_source === 'user_rule'
+          ? 'user_rule'
+          : 'rule',
+    simSlot: m.sim_slot_index === 1 ? 1 : 0,
+    simLabel: m.sim_slot_index === 1 ? 'SIM 2' : 'SIM 1',
+    status:
+      m.status === 'sent' || m.status === 'delivered' || m.status === 'failed'
+        ? m.status
+        : 'received',
+    otpCode: m.otp_code ?? undefined,
+    transactionId: msgToTx.get(m.id),
+  };
 }
 
 function normalizeTxType(raw: string): TransactionType {

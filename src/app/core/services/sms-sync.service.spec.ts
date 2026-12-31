@@ -3,9 +3,10 @@ import { vi } from 'vitest';
 import { NodeSqliteDriver } from '../../../testing/node-sqlite.driver';
 import { CategoryDao } from '../../data-access/dao/category.dao';
 import { DatabaseService } from '../../data-access/database/database.service';
-import { NOTIFICATION_PLUGIN, SMS_RECEIVER_PLUGIN } from '../native/native-plugins';
+import { NOTIFICATION_PLUGIN, SMS_READER_PLUGIN, SMS_RECEIVER_PLUGIN } from '../native/native-plugins';
 import type {
   NotificationPluginContract,
+  SmsReaderPluginContract,
   SmsReceiverPluginContract,
 } from '../native/plugins.types';
 import { SmsSyncService } from './sms-sync.service';
@@ -16,6 +17,7 @@ describe('SmsSyncService', () => {
   let categoryDao: CategoryDao;
   let notifMock: NotificationPluginContract;
   let receiverMock: SmsReceiverPluginContract;
+  let readerMock: SmsReaderPluginContract;
 
   beforeEach(async () => {
     notifMock = {
@@ -36,11 +38,23 @@ describe('SmsSyncService', () => {
       drainPendingEvents: vi.fn().mockResolvedValue({ events: [] }),
       addListener: vi.fn().mockResolvedValue({ remove: async () => undefined }),
     };
+    readerMock = {
+      checkPermissions: vi.fn().mockResolvedValue({ readSms: 'granted', readContacts: 'denied' }),
+      requestPermissions: vi.fn().mockResolvedValue({ readSms: 'granted', readContacts: 'denied' }),
+      getMessageCount: vi.fn().mockResolvedValue({ total: 0 }),
+      getMessages: vi.fn().mockResolvedValue({ messages: [], hasMore: false, totalCount: 0 }),
+      resolveContacts: vi.fn().mockResolvedValue({ contacts: {} }),
+      listContacts: vi.fn().mockResolvedValue({ contacts: [], permissionGranted: false }),
+      markThreadRead: vi.fn().mockResolvedValue({ updated: 0 }),
+      deleteThread: vi.fn().mockResolvedValue({ deleted: 0 }),
+      deleteMessage: vi.fn().mockResolvedValue({ deleted: true }),
+    };
 
     TestBed.configureTestingModule({
       providers: [
         { provide: NOTIFICATION_PLUGIN, useValue: notifMock },
         { provide: SMS_RECEIVER_PLUGIN, useValue: receiverMock },
+        { provide: SMS_READER_PLUGIN, useValue: readerMock },
       ],
     });
     db = TestBed.inject(DatabaseService);
@@ -151,5 +165,137 @@ describe('SmsSyncService', () => {
       [convId!]
     );
     expect(convRows[0]?.unread_count).toBe(0);
+  });
+
+  it('syncs all pages using keyset cursor without capping totalCount at 10,000', async () => {
+    let observedTotal = 0;
+    const getMessagesSpy = vi.mocked(readerMock.getMessages);
+    getMessagesSpy
+      .mockImplementationOnce(async () => ({
+        messages: [
+          {
+            systemId: 12000,
+            threadId: 10,
+            address: '+919800000999',
+            body: 'Newest message',
+            direction: 'incoming',
+            timestampMs: 1_766_905_000_000,
+            isRead: true,
+            isSeen: true,
+            status: 'received',
+          },
+        ],
+        hasMore: true,
+        totalCount: 15432,
+        nextBeforeTimestampMs: 1_766_905_000_000,
+        nextBeforeSystemId: 12000,
+      }))
+      .mockImplementationOnce(async (opts) => {
+        observedTotal = sync.syncTotal();
+        expect(opts.beforeTimestampMs).toBe(1_766_905_000_000);
+        expect(opts.beforeSystemId).toBe(12000);
+        expect(opts.includeTotal).toBe(false);
+        return {
+          messages: [
+            {
+              systemId: 11999,
+              threadId: 10,
+              address: '+919800000999',
+              body: 'Older message beyond cursor',
+              direction: 'incoming',
+              timestampMs: 1_766_904_000_000,
+              isRead: true,
+              isSeen: true,
+              status: 'received',
+            },
+          ],
+          hasMore: false,
+          totalCount: 0,
+        };
+      });
+
+    const res = await sync.importSystemMessages(null, 500, true);
+    expect(res.processed).toBe(2);
+    expect(res.inserted).toBe(2);
+    expect(res.completed).toBe(true);
+    expect(observedTotal).toBe(15432);
+    expect(getMessagesSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to offset pagination if keyset query fails on device provider', async () => {
+    vi.mocked(readerMock.getMessages)
+      .mockResolvedValueOnce({
+        messages: [
+          {
+            systemId: 200,
+            threadId: 11,
+            address: '+919800000888',
+            body: 'Page 1 message',
+            direction: 'incoming',
+            timestampMs: 1_766_906_000_000,
+            isRead: true,
+            isSeen: true,
+            status: 'received',
+          },
+        ],
+        hasMore: true,
+        totalCount: 2,
+        nextBeforeTimestampMs: 1_766_906_000_000,
+        nextBeforeSystemId: 200,
+      })
+      .mockRejectedValueOnce(new Error('Unsupported selection'))
+      .mockResolvedValueOnce({
+        messages: [
+          {
+            systemId: 199,
+            threadId: 11,
+            address: '+919800000888',
+            body: 'Page 2 offset fallback message',
+            direction: 'incoming',
+            timestampMs: 1_766_905_900_000,
+            isRead: true,
+            isSeen: true,
+            status: 'received',
+          },
+        ],
+        hasMore: false,
+        totalCount: 0,
+      });
+
+    const res = await sync.importSystemMessages(null, 500, true);
+    expect(res.processed).toBe(2);
+    expect(res.inserted).toBe(2);
+    expect(res.completed).toBe(true);
+  });
+
+  it('loads paginated conversation messages chronologically from SQLite', async () => {
+    const baseTs = 1_766_907_000_000;
+    for (let i = 0; i < 5; i += 1) {
+      await sync.handleIncomingEvent(
+        {
+          address: '+919800000777',
+          body: `Thread msg ${i}`,
+          timestampMs: baseTs + i * 60_000,
+          isDefaultHandler: false,
+        },
+        false
+      );
+    }
+
+    const convId = await sync.resolveNotificationConversationId({ sender: '+919800000777' });
+    expect(convId).not.toBeNull();
+
+    const page1 = await sync.loadConversationMessages(convId!, 2, 0);
+    expect(page1.total).toBe(5);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.items.map((m) => m.body)).toEqual(['Thread msg 3', 'Thread msg 4']);
+
+    const page2 = await sync.loadConversationMessages(convId!, 2, 2);
+    expect(page2.hasMore).toBe(true);
+    expect(page2.items.map((m) => m.body)).toEqual(['Thread msg 1', 'Thread msg 2']);
+
+    const page3 = await sync.loadConversationMessages(convId!, 2, 4);
+    expect(page3.hasMore).toBe(false);
+    expect(page3.items.map((m) => m.body)).toEqual(['Thread msg 0']);
   });
 });
