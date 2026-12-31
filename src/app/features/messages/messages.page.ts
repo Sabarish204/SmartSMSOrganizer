@@ -615,6 +615,18 @@ export class MessagesPageComponent implements AfterViewInit, OnDestroy {
   private readonly haptics = inject(HapticsService);
 
   private sentinelObserver: IntersectionObserver | null = null;
+  private viewportEl: HTMLElement | null = null;
+  private leaving = false;
+  private restoring = false;
+  private restoreTimers: ReturnType<typeof setTimeout>[] = [];
+
+  private readonly onViewportScroll = (): void => {
+    if (this.restoring || this.leaving || !this.router.url.startsWith('/messages')) return;
+    if (!this.viewportEl) return;
+    const tab = this.activeTab();
+    this.store.messagesScrollByTab[tab] = this.viewportEl.scrollTop;
+    this.store.messagesPageLimitByTab[tab] = this.pageLimit();
+  };
 
   @ViewChild('scrollSentinel')
   set scrollSentinel(ref: ElementRef<HTMLElement> | undefined) {
@@ -639,18 +651,30 @@ export class MessagesPageComponent implements AfterViewInit, OnDestroy {
   readonly pageLimit = signal(this.store.messagesPageLimitByTab[this.activeTab()] ?? 60);
 
   ngAfterViewInit(): void {
+    this.leaving = false;
+    this.viewportEl = this.getViewport();
+    this.viewportEl?.addEventListener('scroll', this.onViewportScroll, { passive: true });
     this.restoreScrollPosition(this.activeTab());
   }
 
   ngOnDestroy(): void {
-    this.saveScrollPosition();
+    // Do NOT read vp.scrollTop here: NavigationEnd has already scrolled the viewport to 0.
+    this.leaving = true;
+    this.clearRestoreTimers();
+    this.viewportEl?.removeEventListener('scroll', this.onViewportScroll);
+    this.viewportEl = null;
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
   }
 
   saveScrollPosition(): void {
+    this.recordScrollSnapshot();
+    this.leaving = true;
+  }
+
+  private recordScrollSnapshot(): void {
     const tab = this.activeTab();
-    const vp = this.getViewport();
+    const vp = this.viewportEl ?? this.getViewport();
     if (vp) {
       this.store.messagesScrollByTab[tab] = vp.scrollTop;
     }
@@ -658,14 +682,37 @@ export class MessagesPageComponent implements AfterViewInit, OnDestroy {
   }
 
   private restoreScrollPosition(tab: MessageTab): void {
+    this.clearRestoreTimers();
     const savedTop = this.store.messagesScrollByTab[tab] ?? 0;
-    if (savedTop <= 0) return;
+    this.restoring = true;
     const apply = () => {
-      const vp = this.getViewport();
+      if (this.leaving) return;
+      const vp = this.viewportEl ?? this.getViewport();
       if (vp) vp.scrollTop = savedTop;
     };
+    apply();
+    if (savedTop <= 0) {
+      requestAnimationFrame(() => {
+        apply();
+        this.restoring = false;
+      });
+      return;
+    }
     requestAnimationFrame(() => requestAnimationFrame(apply));
-    setTimeout(apply, 120);
+    this.restoreTimers.push(setTimeout(apply, 100));
+    this.restoreTimers.push(
+      setTimeout(() => {
+        apply();
+        this.restoring = false;
+      }, 220)
+    );
+  }
+
+  private clearRestoreTimers(): void {
+    for (const id of this.restoreTimers) {
+      clearTimeout(id);
+    }
+    this.restoreTimers = [];
   }
 
   private getViewport(): HTMLElement | null {
@@ -740,14 +787,11 @@ export class MessagesPageComponent implements AfterViewInit, OnDestroy {
   );
 
   selectTab(tab: MessageTab): void {
-    this.saveScrollPosition();
+    this.recordScrollSnapshot();
+    this.leaving = false;
     this.activeTab.set(tab);
     this.pageLimit.set(this.store.messagesPageLimitByTab[tab] ?? 60);
-    const savedTop = this.store.messagesScrollByTab[tab] ?? 0;
-    requestAnimationFrame(() => {
-      const vp = this.getViewport();
-      if (vp) vp.scrollTop = savedTop;
-    });
+    this.restoreScrollPosition(tab);
   }
 
   loadMore(): void {

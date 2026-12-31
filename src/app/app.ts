@@ -18,6 +18,13 @@ import { BottomNavComponent } from './shared/components/bottom-nav/bottom-nav.co
 import { ToastHostComponent } from './shared/components/toast-host/toast-host.component';
 import { UpdateDialogComponent } from './shared/components/update-dialog/update-dialog.component';
 
+const BOTTOM_TABS = ['/messages', '/reminders', '/finance'] as const;
+const EDGE_GUARD_PX = 28;
+const MIN_SWIPE_X_PX = 65;
+const MAX_SWIPE_MS = 600;
+const NO_SWIPE_SELECTOR =
+  '.pill-bar, input, textarea, select, [contenteditable="true"], .sheet-backdrop, .sheet-panel, .overflow-menu, .menu-backdrop, [role="dialog"], canvas, [data-no-tab-swipe]';
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -41,9 +48,15 @@ export class App implements OnInit, OnDestroy {
 
   readonly title = 'SmartSMS Organizer';
   readonly hideBottomNav = signal(false);
+  readonly swipeDir = signal<'left' | 'right' | null>(null);
   private appStateHandle: PluginListenerHandle | null = null;
   private notifOpenHandle: PluginListenerHandle | null = null;
   private navSub: Subscription | null = null;
+  private swipeStartX = 0;
+  private swipeStartY = 0;
+  private swipeStartTime = 0;
+  private swipeActive = false;
+  private swipeResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit(): void {
     const shouldHideNav = (url: string) =>
@@ -66,9 +79,80 @@ export class App implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.navSub?.unsubscribe();
+    if (this.swipeResetTimer !== null) {
+      clearTimeout(this.swipeResetTimer);
+      this.swipeResetTimer = null;
+    }
     void this.smsSync.stopLiveListener();
     void this.appStateHandle?.remove();
     void this.notifOpenHandle?.remove();
+  }
+
+  onTouchStart(event: TouchEvent): void {
+    this.swipeActive = false;
+    if (event.touches.length !== 1) return;
+    if (this.getActiveBottomTabIndex() === -1) return;
+
+    const touch = event.touches[0];
+    const width = typeof window !== 'undefined' ? window.innerWidth : 0;
+    if (touch.clientX < EDGE_GUARD_PX || (width > 0 && touch.clientX > width - EDGE_GUARD_PX)) {
+      return;
+    }
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(NO_SWIPE_SELECTOR)) return;
+
+    this.swipeStartX = touch.clientX;
+    this.swipeStartY = touch.clientY;
+    this.swipeStartTime = Date.now();
+    this.swipeActive = true;
+  }
+
+  onTouchEnd(event: TouchEvent): void {
+    if (!this.swipeActive) return;
+    this.swipeActive = false;
+
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+
+    const dt = Date.now() - this.swipeStartTime;
+    const dx = touch.clientX - this.swipeStartX;
+    const dy = touch.clientY - this.swipeStartY;
+    if (dt > MAX_SWIPE_MS) return;
+    if (Math.abs(dx) < MIN_SWIPE_X_PX) return;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+
+    const currentIdx = this.getActiveBottomTabIndex();
+    if (currentIdx === -1) return;
+
+    const nextIdx = dx < 0 ? currentIdx + 1 : currentIdx - 1;
+    if (nextIdx < 0 || nextIdx >= BOTTOM_TABS.length) return;
+
+    this.triggerSwipeAnimation(dx < 0 ? 'left' : 'right');
+    void this.router.navigate([BOTTOM_TABS[nextIdx]]);
+  }
+
+  onTouchCancel(): void {
+    this.swipeActive = false;
+  }
+
+  private getActiveBottomTabIndex(): number {
+    const path = this.router.url.split('?')[0].split('#')[0];
+    return BOTTOM_TABS.indexOf(path as (typeof BOTTOM_TABS)[number]);
+  }
+
+  private triggerSwipeAnimation(dir: 'left' | 'right'): void {
+    if (this.swipeResetTimer !== null) {
+      clearTimeout(this.swipeResetTimer);
+    }
+    this.swipeDir.set(null);
+    requestAnimationFrame(() => {
+      this.swipeDir.set(dir);
+      this.swipeResetTimer = setTimeout(() => {
+        this.swipeDir.set(null);
+        this.swipeResetTimer = null;
+      }, 240);
+    });
   }
 
   private async handleNotificationOpen(target: NotificationOpenTarget): Promise<void> {

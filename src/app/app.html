@@ -16,7 +16,15 @@
     </div>
   </div>
 }
-<main #appViewport class="app-viewport">
+<main
+  #appViewport
+  class="app-viewport"
+  [class.swipe-in-left]="swipeDir() === 'left'"
+  [class.swipe-in-right]="swipeDir() === 'right'"
+  (touchstart)="onTouchStart($event)"
+  (touchend)="onTouchEnd($event)"
+  (touchcancel)="onTouchCancel()"
+>
   <router-outlet />
 </main>
 <app-toast-host />
