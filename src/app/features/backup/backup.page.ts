@@ -11,6 +11,7 @@ import {
   LucideFileDown,
   LucideFileUp,
   LucideHardDrive,
+  LucideLock,
   LucideTrash,
   LucideWifi,
   LucideX,
@@ -18,6 +19,7 @@ import {
 import { BackupCryptoService } from '../../core/backup/backup-crypto.service';
 import {
   BackupOrchestratorService,
+  MAX_DRIVE_BACKUPS,
   buildBackupFileName,
 } from '../../core/backup/backup-orchestrator.service';
 import { BackupSerializerService } from '../../core/backup/backup-serializer.service';
@@ -33,13 +35,15 @@ import { SyntheticDataService } from '../../core/services/synthetic-data.service
 import { ToastService } from '../../core/services/toast.service';
 import { DatabaseService } from '../../data-access/database/database.service';
 import { SettingsRepository } from '../../data-access/repositories/settings.repository';
-import { formatBytes } from '../../shared/utils/formatters';
+import { formatBytes, formatFullDateTime } from '../../shared/utils/formatters';
 
 type BackupModal =
   | null
   | 'connect'
   | 'disconnect'
   | 'drive-backup'
+  | 'manage-password'
+  | 'delete-backup'
   | 'local-export'
   | 'drive-restore'
   | 'local-import';
@@ -56,6 +60,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     LucideArrowLeft,
     LucideHardDrive,
     LucideCalendarClock,
+    LucideLock,
     LucideWifi,
     LucideFileDown,
     LucideFileUp,
@@ -87,7 +92,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             type="button"
             class="solid-pill"
             [disabled]="isBusy()"
-            (click)="driveConnected() ? openModal('drive-backup') : openModal('local-export')"
+            (click)="onBackupButtonClick()"
           >
             Backup
           </button>
@@ -152,6 +157,18 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
           </div>
         </button>
 
+        @if (driveConnected()) {
+          <button type="button" class="b-row" (click)="openModal('manage-password')">
+            <svg lucideLock [size]="21" class="b-ic"></svg>
+            <div class="b-text">
+              <span class="b-title">Backup password</span>
+              <span class="b-sub">
+                {{ hasCachedPass() ? 'Saved on this device · Tap to change or forget' : 'Not set · Tap to create' }}
+              </span>
+            </div>
+          </button>
+        }
+
         <div class="b-row">
           <svg lucideWifi [size]="21" class="b-ic"></svg>
           <div class="b-text">
@@ -192,16 +209,22 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
       </div>
 
       @if (driveConnected() && cloudBackups().length > 0) {
-        <div class="sub-head">Google Drive Backups</div>
+        <div class="sub-head">Google Drive Backups · Keeps latest {{ maxBackups }}</div>
         <div class="flat-list">
           @for (item of cloudBackups(); track item.fileId) {
             <div class="b-row">
               <div class="b-text">
-                <span class="b-title">{{ item.backupType }} · {{ item.messageCount }} msgs</span>
-                <span class="b-sub">{{ bytes(item.sizeBytes) }} · v{{ item.schemaVersion }}</span>
+                <span class="b-title">{{ formatBackupTime(item.createdTime) }}</span>
+                <span class="b-sub">{{ item.backupType }} · {{ item.messageCount }} msgs · {{ bytes(item.sizeBytes) }}</span>
               </div>
               <button type="button" class="outline-pill sm" (click)="selectCloudRestore(item)">Restore</button>
-              <button type="button" class="del-ic" aria-label="Delete" (click)="deleteCloud(item.fileId)">
+              <button
+                type="button"
+                class="del-ic"
+                aria-label="Delete backup from Google Drive"
+                [disabled]="deletingCloudId() === item.fileId"
+                (click)="confirmDeleteCloud(item)"
+              >
                 <svg lucideTrash [size]="15"></svg>
               </button>
             </div>
@@ -296,23 +319,14 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
               </button>
             }
 
-            @if (modal === 'drive-backup' || modal === 'local-export') {
-              @if (modal === 'drive-backup' && hasCachedPass()) {
-                <p class="muted-note">Your backup password is saved securely in Android Keystore for 1-tap and automatic backups.</p>
-                <button
-                  type="button"
-                  class="btn-primary full"
-                  [disabled]="isBusy()"
-                  (click)="executeDriveBackupWithCachedPassphrase()"
-                >
-                  Use saved password &amp; Backup now
-                </button>
-                <div class="or-sep">Or update password</div>
-              } @else {
-                <p class="muted-note">
+            @if (modal === 'drive-backup' || modal === 'local-export' || modal === 'manage-password') {
+              <p class="muted-note">
+                @if (modal === 'manage-password') {
+                  {{ hasCachedPass() ? 'Update or remove the backup password saved in Android Keystore. Older backups still need the password used when created.' : 'Create any password (min 8 chars) to enable 1-tap and automatic Google Drive backups.' }}
+                } @else {
                   Create any password (min 8 chars) to lock your backup like WhatsApp. Save it safely — you'll only need it when restoring on a new phone.
-                </p>
-              }
+                }
+              </p>
               <div class="field">
                 <label for="bkPass">Backup Password</label>
                 <div class="pw-wrap">
@@ -367,25 +381,59 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
               }
               <button
                 type="button"
-                [class]="modal === 'drive-backup' && hasCachedPass() ? 'outline-pill full' : 'btn-primary full'"
+                class="btn-primary full"
                 [disabled]="isBusy()"
-                (click)="modal === 'drive-backup' ? executeDriveBackup() : executeLocalExport()"
+                (click)="modal === 'manage-password' ? saveManagedPassword() : (modal === 'drive-backup' ? executeDriveBackup() : executeLocalExport())"
               >
-                @if (modal === 'drive-backup') {
-                  {{ hasCachedPass() ? 'Update Password & Backup' : 'Save Password & Backup' }}
+                @if (modal === 'manage-password') {
+                  {{ hasCachedPass() ? 'Update Password' : 'Save Password' }}
+                } @else if (modal === 'drive-backup') {
+                  Save Password &amp; Backup
                 } @else {
                   Encrypt &amp; Export .enc
                 }
               </button>
-              @if (modal === 'drive-backup' && hasCachedPass()) {
+              @if (modal === 'manage-password' && hasCachedPass()) {
                 <button type="button" class="link-btn danger-txt" (click)="clearSavedPassphrase()">
                   Forget saved password
                 </button>
               }
             }
 
+            @if (modal === 'delete-backup' && pendingDeleteBackup(); as delTarget) {
+              <p class="muted-note">
+                Permanently delete backup from <strong>{{ formatBackupTime(delTarget.createdTime) }}</strong>
+                ({{ delTarget.messageCount }} msgs · {{ bytes(delTarget.sizeBytes) }}) from Google Drive?
+                Local SMS messages on your phone will <strong>not</strong> be affected.
+              </p>
+              <div class="modal-actions">
+                <button type="button" class="outline-pill full" (click)="closeModal()">Cancel</button>
+                <button
+                  type="button"
+                  class="danger-pill full"
+                  [disabled]="deletingCloudId() === delTarget.fileId"
+                  (click)="executeDeleteCloud(delTarget)"
+                >
+                  {{ deletingCloudId() === delTarget.fileId ? 'Deleting…' : 'Delete' }}
+                </button>
+              </div>
+            }
+
             @if (modal === 'drive-restore' && selectedCloud(); as target) {
-              <p class="muted-note">{{ target.messageCount }} msgs · {{ bytes(target.sizeBytes) }} · non-destructive merge.</p>
+              <p class="muted-note">
+                {{ formatBackupTime(target.createdTime) }} · {{ target.messageCount }} msgs · {{ bytes(target.sizeBytes) }} · non-destructive merge.
+              </p>
+              @if (hasCachedPass()) {
+                <button
+                  type="button"
+                  class="btn-primary full"
+                  [disabled]="isBusy()"
+                  (click)="executeDriveRestoreWithCachedPassword(target)"
+                >
+                  Use saved password &amp; Restore
+                </button>
+                <div class="or-sep">Or enter different password</div>
+              }
               <div class="field">
                 <label for="rsPass">Backup Password</label>
                 <input id="rsPass" type="password" [ngModel]="passphrase()" (ngModelChange)="passphrase.set($event)" />
@@ -394,7 +442,13 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
                 <input type="checkbox" [ngModel]="restoreSystemSms()" (ngModelChange)="restoreSystemSms.set($event)" />
                 <span>Also restore into System SMS</span>
               </label>
-              <button type="button" class="btn-primary full" (click)="executeDriveRestore(target)">Verify &amp; Restore</button>
+              <button
+                type="button"
+                [class]="hasCachedPass() ? 'outline-pill full' : 'btn-primary full'"
+                (click)="executeDriveRestore(target)"
+              >
+                Verify &amp; Restore
+              </button>
             }
 
             @if (modal === 'local-import') {
@@ -522,7 +576,10 @@ export class BackupPageComponent implements OnInit {
   readonly showPass = signal(false);
   readonly showPassConfirm = signal(false);
   readonly restoreSystemSms = signal(false);
+  readonly maxBackups = MAX_DRIVE_BACKUPS;
   readonly selectedCloud = signal<DriveBackupPreview | null>(null);
+  readonly pendingDeleteBackup = signal<DriveBackupPreview | null>(null);
+  readonly deletingCloudId = signal<string | null>(null);
   readonly selectedFileName = signal('');
   readonly selectedFileBytes = signal<Uint8Array | null>(null);
   private readonly localBusy = signal(false);
@@ -583,6 +640,7 @@ export class BackupPageComponent implements OnInit {
       this.driveConnected.set(connected);
       if (connected) {
         this.accountEmail.set(await this.backupOrchestrator.getConnectedAccountEmail());
+        void this.loadCloudBackups();
       }
       this.hasCachedPass.set(await this.backupOrchestrator.hasCachedPassphrase());
     } catch {
@@ -625,12 +683,17 @@ export class BackupPageComponent implements OnInit {
     return formatBytes(size);
   }
 
+  formatBackupTime(createdTimeIso: string): string {
+    const ms = Date.parse(createdTimeIso);
+    return Number.isFinite(ms) ? formatFullDateTime(ms) : createdTimeIso;
+  }
+
   modalTitle(modal: NonNullable<BackupModal>): string {
     if (modal === 'connect') return 'Connect Google Drive';
     if (modal === 'disconnect') return 'Disconnect Google Drive?';
-    if (modal === 'drive-backup') {
-      return this.hasCachedPass() ? 'Backup to Google Drive' : 'Create Backup Password (one-time)';
-    }
+    if (modal === 'manage-password') return 'Backup Password';
+    if (modal === 'delete-backup') return 'Delete Backup?';
+    if (modal === 'drive-backup') return 'Create Backup Password (one-time)';
     if (modal === 'local-export') return 'Export Encrypted Backup';
     if (modal === 'drive-restore') return 'Restore from Drive';
     return 'Import Encrypted Backup';
@@ -649,6 +712,7 @@ export class BackupPageComponent implements OnInit {
 
   closeModal(): void {
     this.activeModal.set(null);
+    this.pendingDeleteBackup.set(null);
     this.tokenInput.set('');
     this.passphrase.set('');
     this.passphraseConfirm.set('');
@@ -658,6 +722,18 @@ export class BackupPageComponent implements OnInit {
 
   openLocalHint(): void {
     this.toast.show('Tap "Import encrypted file (.enc)" below or connect Drive', 'info');
+  }
+
+  onBackupButtonClick(): void {
+    if (!this.driveConnected()) {
+      this.openModal('local-export');
+      return;
+    }
+    if (this.hasCachedPass()) {
+      void this.executeDriveBackupWithCachedPassphrase();
+      return;
+    }
+    this.openModal('drive-backup');
   }
 
   onDriveAccountRowClick(): void {
@@ -720,10 +796,24 @@ export class BackupPageComponent implements OnInit {
     }
   }
 
+  async saveManagedPassword(): Promise<void> {
+    const pass = this.validateNewPassphrase();
+    if (!pass) return;
+    try {
+      await this.backupOrchestrator.saveCachedPassphrase(pass);
+      this.hasCachedPass.set(true);
+      this.closeModal();
+      this.toast.show('Backup password saved on device', 'success');
+    } catch {
+      this.toast.show('Could not save password in SecureStorage', 'warning');
+    }
+  }
+
   async clearSavedPassphrase(): Promise<void> {
     await this.backupOrchestrator.clearCachedPassphrase();
     this.hasCachedPass.set(false);
-    this.toast.show('Saved passphrase removed from device', 'info');
+    this.closeModal();
+    this.toast.show('Saved password removed from device', 'info');
   }
 
   async cycleFrequency(): Promise<void> {
@@ -873,12 +963,26 @@ export class BackupPageComponent implements OnInit {
     this.openModal('drive-restore');
   }
 
+  async executeDriveRestoreWithCachedPassword(target: DriveBackupPreview): Promise<void> {
+    const cached = await this.backupOrchestrator.getCachedPassphrase();
+    if (!cached) {
+      this.hasCachedPass.set(false);
+      this.toast.show('Saved password unavailable — please enter it below', 'warning');
+      return;
+    }
+    await this.runDriveRestore(target, cached);
+  }
+
   async executeDriveRestore(target: DriveBackupPreview): Promise<void> {
     const pass = this.passphrase();
     if (!pass) {
-      this.toast.show('Enter your backup passphrase', 'warning');
+      this.toast.show('Enter your backup password', 'warning');
       return;
     }
+    await this.runDriveRestore(target, pass);
+  }
+
+  private async runDriveRestore(target: DriveBackupPreview, pass: string): Promise<void> {
     this.closeModal();
     this.lastError.set(null);
     this.lastSummary.set(null);
@@ -896,13 +1000,23 @@ export class BackupPageComponent implements OnInit {
     }
   }
 
-  async deleteCloud(fileId: string): Promise<void> {
+  confirmDeleteCloud(item: DriveBackupPreview): void {
+    this.pendingDeleteBackup.set(item);
+    this.openModal('delete-backup');
+  }
+
+  async executeDeleteCloud(target: DriveBackupPreview): Promise<void> {
+    if (this.deletingCloudId()) return;
+    this.deletingCloudId.set(target.fileId);
     try {
-      await this.restoreOrchestrator.deleteCloudBackup(fileId);
-      this.cloudBackups.update((list) => list.filter((f) => f.fileId !== fileId));
-      this.toast.show('Cloud backup deleted', 'info');
+      await this.restoreOrchestrator.deleteCloudBackup(target.fileId);
+      this.cloudBackups.update((list) => list.filter((f) => f.fileId !== target.fileId));
+      this.closeModal();
+      this.toast.show('Cloud backup deleted from Google Drive', 'info');
     } catch {
       this.toast.show('Delete failed', 'warning');
+    } finally {
+      this.deletingCloudId.set(null);
     }
   }
 

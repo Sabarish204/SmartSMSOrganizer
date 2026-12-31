@@ -19,6 +19,7 @@ import {
 export const SECURE_KEY_ACCESS_TOKEN = 'gdrive.access_token';
 export const SECURE_KEY_ACCOUNT_EMAIL = 'gdrive.account_email';
 export const SECURE_KEY_BACKUP_PASSPHRASE = 'backup.cached_passphrase';
+export const MAX_DRIVE_BACKUPS = 3;
 
 export type BackupPhase = 'idle' | 'serializing' | 'encrypting' | 'uploading' | 'done' | 'error';
 
@@ -258,6 +259,7 @@ export class BackupOrchestratorService {
         completed_at: Date.now(),
       };
       await this.settingsRepo.recordBackup(meta);
+      await this.pruneOldBackupsBestEffort(token, MAX_DRIVE_BACKUPS);
 
       this.phase.set('done');
       this.progress.set(100);
@@ -277,6 +279,28 @@ export class BackupOrchestratorService {
     } catch (err) {
       const sanitized = err instanceof Error ? err.message : 'Backup failed.';
       return this.recordFailure(backupId, options.backupType, startedAt, sanitized);
+    }
+  }
+
+  private async pruneOldBackupsBestEffort(accessToken: string, keepCount = MAX_DRIVE_BACKUPS): Promise<void> {
+    try {
+      const files = await this.drive.listBackups(accessToken);
+      if (files.length <= keepCount) return;
+      const sorted = [...files].sort((a, b) => {
+        const ta = Date.parse(a.createdTime) || 0;
+        const tb = Date.parse(b.createdTime) || 0;
+        return tb - ta;
+      });
+      const toDelete = sorted.slice(keepCount);
+      for (const file of toDelete) {
+        await this.drive.deleteBackup(accessToken, file.id);
+      }
+      this.logger.info('Backup', 'Pruned old Drive backups', {
+        deleted: toDelete.length,
+        kept: keepCount,
+      });
+    } catch {
+      // Best-effort retention cleanup must never fail a newly uploaded backup.
     }
   }
 

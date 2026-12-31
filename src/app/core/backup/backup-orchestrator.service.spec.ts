@@ -129,4 +129,29 @@ describe('BackupOrchestratorService', () => {
     expect(vault.size).toBe(0);
     expect(await orchestrator.getConnectedAccountEmail()).toBeNull();
   });
+
+  it('automatically prunes older Google Drive backups beyond the latest 3 after upload', async () => {
+    await orchestrator.saveOAuthToken('tok-retain', 'user@example.com');
+    vi.spyOn(drive, 'uploadEncryptedBackup').mockResolvedValue({ id: 'b5', name: 'b5.enc' });
+    vi.spyOn(drive, 'listBackups').mockResolvedValue([
+      { id: 'b1', name: 'b1.enc', createdTime: '2026-12-27T10:00:00Z', size: 100, appProperties: {} },
+      { id: 'b5', name: 'b5.enc', createdTime: '2026-12-31T10:00:00Z', size: 100, appProperties: {} },
+      { id: 'b3', name: 'b3.enc', createdTime: '2026-12-29T10:00:00Z', size: 100, appProperties: {} },
+      { id: 'b2', name: 'b2.enc', createdTime: '2026-12-28T10:00:00Z', size: 100, appProperties: {} },
+      { id: 'b4', name: 'b4.enc', createdTime: '2026-12-30T10:00:00Z', size: 100, appProperties: {} },
+    ]);
+    const deleteSpy = vi.spyOn(drive, 'deleteBackup').mockResolvedValue(undefined);
+
+    const res = await orchestrator.runBackup({
+      passphrase: 'StrongBackupPass#2026',
+      backupType: 'manual',
+      wifiOnly: true,
+      kdfIterations: 10_000,
+    });
+
+    expect(res.status).toBe('success');
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+    expect(deleteSpy).toHaveBeenCalledWith('tok-retain', 'b2');
+    expect(deleteSpy).toHaveBeenCalledWith('tok-retain', 'b1');
+  });
 });
