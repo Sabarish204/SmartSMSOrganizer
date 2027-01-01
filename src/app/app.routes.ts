@@ -70,6 +70,11 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./features/settings/rules.page').then((m) => m.RulesPageComponent),
   },
+  {
+    path: 'settings/backups',
+    loadComponent: () =>
+      import('./features/settings/backup-history.page').then((m) => m.BackupHistoryPageComponent),
+  },
   // Legacy redirects
   { path: 'home', redirectTo: 'messages', pathMatch: 'full' },
   { path: 'inbox', redirectTo: 'messages', pathMatch: 'full' },

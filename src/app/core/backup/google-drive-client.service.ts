@@ -9,7 +9,7 @@ const RESUMABLE_THRESHOLD_BYTES = 1_048_576; // 1 MB
 export interface DriveBackupAppProperties {
   schemaVersion: string;
   appVersion: string;
-  backupType: 'manual' | 'daily' | 'weekly';
+  backupType: 'manual' | 'daily' | 'weekly' | 'monthly';
   createdAtMs: string;
   messageCount: string;
   plainSizeBytes: string;

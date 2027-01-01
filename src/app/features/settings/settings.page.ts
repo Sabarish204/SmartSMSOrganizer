@@ -4,6 +4,7 @@ import {
   LucideArrowLeft,
   LucideArrowLeftRight,
   LucideBell,
+  LucideClock,
   LucideCloudUpload,
   LucideContrast,
   LucideDownload,
@@ -16,6 +17,11 @@ import {
   LucideShieldCheck,
   LucideX,
 } from '@lucide/angular';
+import { BackupOrchestratorService } from '../../core/backup/backup-orchestrator.service';
+import {
+  BackupFrequency,
+  evaluateBackupHealth,
+} from '../../core/backup/backup-schedule.util';
 import { NOTIFICATION_PLUGIN } from '../../core/native/native-plugins';
 import { AppUpdateService } from '../../core/services/app-update.service';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
@@ -23,6 +29,8 @@ import { SyntheticDataService } from '../../core/services/synthetic-data.service
 import { ThemeService } from '../../core/services/theme.service';
 import { ToastService } from '../../core/services/toast.service';
 import { DatabaseService } from '../../data-access/database/database.service';
+import { SettingsRepository } from '../../data-access/repositories/settings.repository';
+import { formatRelativeTime } from '../../shared/utils/formatters';
 
 @Component({
   selector: 'app-settings-page',
@@ -33,6 +41,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
     LucideFlag,
     LucideRefreshCw,
     LucideCloudUpload,
+    LucideClock,
     LucideDownload,
     LucideFilter,
     LucideBell,
@@ -69,6 +78,12 @@ import { DatabaseService } from '../../data-access/database/database.service';
         <a class="s-row" routerLink="/backup">
           <svg lucideCloudUpload [size]="21" class="s-ic"></svg>
           <span class="s-label">Backup &amp; restore</span>
+        </a>
+
+        <a class="s-row" routerLink="/settings/backups">
+          <svg lucideClock [size]="21" class="s-ic"></svg>
+          <span class="s-label">Past backups &amp; status</span>
+          <span class="s-val">{{ backupStatusLabel() }}</span>
         </a>
 
         <a class="s-row" routerLink="/settings/rules">
@@ -143,7 +158,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
         <button type="button" class="s-row" (click)="aboutOpen.set(true)">
           <svg lucideInfo [size]="21" class="s-ic"></svg>
           <span class="s-label">About</span>
-          <span class="s-val">v2.15</span>
+          <span class="s-val">v2.17</span>
         </button>
       </div>
 
@@ -189,7 +204,7 @@ import { DatabaseService } from '../../data-access/database/database.service';
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
-            <p class="muted-note">Version 2.15 (Midnight Minimal UI). 100% offline SMS categorization, OTP detection, transaction parsing, custom message rules, fast debounced FTS5 search, swipeable bottom tabs, 1-tap AES-256-GCM Google Drive backup, and built-in GitHub Releases updater.</p>
+            <p class="muted-note">Version 2.17 (Midnight Minimal UI). 100% offline SMS categorization, unlimited SMS sync with keyset paging, OTP detection, transaction parsing, custom message rules, fast FTS5 search, swipeable tabs, Daily/Weekly/Monthly AES-256-GCM Google Drive backup with past backup status, and built-in GitHub Releases updater.</p>
           </div>
         </div>
       }
@@ -253,14 +268,49 @@ export class SettingsPageComponent implements OnInit {
   readonly smsSync = inject(SmsSyncService);
   readonly appUpdate = inject(AppUpdateService);
   readonly db = inject(DatabaseService);
+  private readonly settingsRepo = inject(SettingsRepository);
+  private readonly backupOrchestrator = inject(BackupOrchestratorService);
   private readonly notifications = inject(NOTIFICATION_PLUGIN);
   private readonly toast = inject(ToastService);
 
   readonly statusOpen = signal(false);
   readonly aboutOpen = signal(false);
+  readonly backupStatusLabel = signal('View');
 
   ngOnInit(): void {
     void this.smsSync.refreshStatus();
+    void this.loadBackupStatus();
+  }
+
+  private async loadBackupStatus(): Promise<void> {
+    if (this.db.status() !== 'ready') return;
+    try {
+      const [connected, hasPass, freq, lastSuccess, recent] = await Promise.all([
+        this.backupOrchestrator.isConnected().catch(() => false),
+        this.backupOrchestrator.hasCachedPassphrase().catch(() => false),
+        this.settingsRepo.getPreference<BackupFrequency>('backup.frequency', 'daily'),
+        this.settingsRepo.getLastSuccessfulBackup(),
+        this.settingsRepo.getBackupHistory(1),
+      ]);
+      const latestFailed = recent[0]?.status === 'failed';
+      const lastOkAt = lastSuccess?.completed_at ?? lastSuccess?.started_at ?? null;
+      const health = evaluateBackupHealth(
+        lastOkAt,
+        freq,
+        freq !== 'manual' && connected && hasPass
+      );
+      if (health === 'never_backed_up') {
+        this.backupStatusLabel.set(latestFailed ? 'Last failed' : 'Not backed up');
+      } else if (health === 'overdue') {
+        this.backupStatusLabel.set('Due now');
+      } else if (lastOkAt) {
+        this.backupStatusLabel.set(
+          latestFailed ? `Failed · ok ${formatRelativeTime(lastOkAt)}` : formatRelativeTime(lastOkAt)
+        );
+      }
+    } catch {
+      this.backupStatusLabel.set('View');
+    }
   }
 
   themeLabel(): string {

@@ -41,13 +41,32 @@ describe('SQLite Database Integration & 10k Scale Benchmark', () => {
     await db.close();
   });
 
-  it('applies Migration v1 idempotently with 12 seeded categories and FTS5 enabled', async () => {
+  it('applies Migrations v1-v2 idempotently with 12 seeded categories, monthly backup support, and FTS5 enabled', async () => {
     expect(db.status()).toBe('ready');
-    expect(db.schemaVersion()).toBe(1);
+    expect(db.schemaVersion()).toBe(2);
     expect(db.fts5Enabled()).toBe(true);
 
     const categories = await categoryDao.findAll();
     expect(categories.length).toBe(12);
+
+    await backupDao.upsert({
+      id: 'bkp_monthly_test',
+      drive_file_id: 'drv_monthly_1',
+      schema_version: 2,
+      app_version: '2.17',
+      backup_type: 'monthly',
+      status: 'success',
+      size_bytes: 1024,
+      message_count: 50,
+      sha256_ciphertext: 'abc123',
+      encryption_alg: 'AES-256-GCM',
+      key_id: 'key_1',
+      error_message: null,
+      started_at: 1_767_000_000_000,
+      completed_at: 1_767_000_005_000,
+    });
+    const recent = await backupDao.findRecent(5);
+    expect(recent[0]?.backup_type).toBe('monthly');
 
     const rerun = await db.initialize(db.requireDriver());
     expect(rerun?.appliedVersions).toEqual([]);

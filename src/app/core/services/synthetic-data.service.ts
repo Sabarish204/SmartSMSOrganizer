@@ -52,7 +52,7 @@ export class SyntheticDataService {
   readonly blockScreenshotsEnabled = signal(false);
   readonly defaultSimSlot = signal<0 | 1>(0);
   readonly isDriveConnectedPreview = signal(true);
-  readonly backupFrequency = signal<'manual' | 'daily' | 'weekly'>('daily');
+  readonly backupFrequency = signal<'manual' | 'daily' | 'weekly' | 'monthly'>('daily');
   readonly backupWifiOnly = signal(true);
   readonly showFinanceBalances = signal(true);
   readonly financeSecurityEnabled = signal(false);

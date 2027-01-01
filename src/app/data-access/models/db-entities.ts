@@ -178,7 +178,7 @@ export interface BackupMetadataRow {
   drive_file_id: string | null;
   schema_version: number;
   app_version: string;
-  backup_type: 'manual' | 'daily' | 'weekly';
+  backup_type: 'manual' | 'daily' | 'weekly' | 'monthly';
   status: 'in_progress' | 'success' | 'failed';
   size_bytes: number;
   message_count: number;

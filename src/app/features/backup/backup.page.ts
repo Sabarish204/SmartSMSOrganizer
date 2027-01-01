@@ -6,6 +6,7 @@ import {
   LucideCalendarClock,
   LucideCircleCheck,
   LucideCircleX,
+  LucideClock,
   LucideEye,
   LucideEyeOff,
   LucideFileDown,
@@ -22,6 +23,11 @@ import {
   MAX_DRIVE_BACKUPS,
   buildBackupFileName,
 } from '../../core/backup/backup-orchestrator.service';
+import {
+  BACKUP_FREQUENCY_ORDER,
+  BackupFrequency,
+  formatBackupFrequency,
+} from '../../core/backup/backup-schedule.util';
 import { BackupSerializerService } from '../../core/backup/backup-serializer.service';
 import {
   DriveBackupPreview,
@@ -60,6 +66,7 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
     LucideArrowLeft,
     LucideHardDrive,
     LucideCalendarClock,
+    LucideClock,
     LucideLock,
     LucideWifi,
     LucideFileDown,
@@ -183,6 +190,14 @@ const PREF_BACKUP_WIFI = 'backup.wifi_only';
             (click)="toggleWifiOnly()"
           ></button>
         </div>
+
+        <a class="b-row" routerLink="/settings/backups">
+          <svg lucideClock [size]="21" class="b-ic"></svg>
+          <div class="b-text">
+            <span class="b-title">Past backups &amp; status</span>
+            <span class="b-sub">See auto-backup schedule, last backup, and history</span>
+          </div>
+        </a>
 
         <button type="button" class="b-row" (click)="openModal('local-export')">
           <svg lucideFileDown [size]="21" class="b-ic"></svg>
@@ -561,7 +576,7 @@ export class BackupPageComponent implements OnInit {
   readonly connectingGoogle = signal(false);
   readonly disconnectingGoogle = signal(false);
   readonly showManualToken = signal(false);
-  readonly frequency = signal<'manual' | 'daily' | 'weekly'>('daily');
+  readonly frequency = signal<BackupFrequency>('daily');
   readonly wifiOnly = signal(true);
   readonly history = signal<BackupHistoryItem[]>([]);
   readonly cloudBackups = signal<DriveBackupPreview[]>([]);
@@ -586,15 +601,15 @@ export class BackupPageComponent implements OnInit {
 
   readonly autoBackupLabel = computed(() => {
     const freq = this.frequency();
-    if (freq === 'manual') return 'Manual only';
-    const cap = freq.charAt(0).toUpperCase() + freq.slice(1);
+    if (freq === 'manual') return 'Manual only · Tap to change';
+    const label = formatBackupFrequency(freq);
     if (this.driveConnected() && this.hasCachedPass()) {
-      return `Auto-backup active (${cap}${this.wifiOnly() ? ' · Wi-Fi' : ''})`;
+      return `Active · ${label}${this.wifiOnly() ? ' · Wi-Fi' : ''}`;
     }
     if (this.driveConnected()) {
-      return `${cap} · Save password in Backup to enable auto`;
+      return `${label} · Save password to enable auto`;
     }
-    return cap;
+    return `${label} · Tap to change`;
   });
 
   readonly totalSizeLabel = computed(() => {
@@ -817,8 +832,10 @@ export class BackupPageComponent implements OnInit {
   }
 
   async cycleFrequency(): Promise<void> {
-    const order: readonly ('manual' | 'daily' | 'weekly')[] = ['daily', 'weekly', 'manual'];
-    const next = order[(order.indexOf(this.frequency()) + 1) % order.length];
+    const next =
+      BACKUP_FREQUENCY_ORDER[
+        (BACKUP_FREQUENCY_ORDER.indexOf(this.frequency()) + 1) % BACKUP_FREQUENCY_ORDER.length
+      ];
     this.frequency.set(next);
     if (this.db.status() === 'ready') await this.settingsRepo.setPreference(PREF_BACKUP_FREQ, next);
   }

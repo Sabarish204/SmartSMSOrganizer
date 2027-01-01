@@ -15,6 +15,7 @@ import {
   DriveBackupAppProperties,
   GoogleDriveClientService,
 } from './google-drive-client.service';
+import { BackupFrequency, isAutoBackupDue } from './backup-schedule.util';
 
 export const SECURE_KEY_ACCESS_TOKEN = 'gdrive.access_token';
 export const SECURE_KEY_ACCOUNT_EMAIL = 'gdrive.account_email';
@@ -133,7 +134,7 @@ export class BackupOrchestratorService {
   }
 
   /**
-   * Automatically runs a silent encrypted backup when scheduled (daily/weekly),
+   * Automatically runs a silent encrypted backup when scheduled (daily/weekly/monthly),
    * connected, Wi-Fi condition is met, and passphrase is cached in Android Keystore.
    */
   async maybeRunScheduledAutoBackup(): Promise<void> {
@@ -145,7 +146,7 @@ export class BackupOrchestratorService {
       const connected = await this.isConnected();
       if (!connected) return;
 
-      const freq = await this.settingsRepo.getPreference<'manual' | 'daily' | 'weekly'>(
+      const freq = await this.settingsRepo.getPreference<BackupFrequency>(
         'backup.frequency',
         'daily'
       );
@@ -155,9 +156,8 @@ export class BackupOrchestratorService {
       if (!cachedPass) return;
 
       const last = await this.settingsRepo.getLastSuccessfulBackup();
-      const lastAt = last?.completed_at ?? last?.started_at ?? 0;
-      const intervalMs = freq === 'daily' ? 24 * 3_600_000 : 7 * 24 * 3_600_000;
-      if (Date.now() - lastAt < intervalMs) return;
+      const lastAt = last?.completed_at ?? last?.started_at ?? null;
+      if (!isAutoBackupDue(lastAt, freq)) return;
 
       const wifiOnly = await this.settingsRepo.getPreference<boolean>('backup.wifi_only', true);
       const net = await this.deviceInfo.getNetworkType();
@@ -177,7 +177,7 @@ export class BackupOrchestratorService {
 
   async runBackup(options: {
     passphrase: string;
-    backupType: 'manual' | 'daily' | 'weekly';
+    backupType: BackupFrequency;
     wifiOnly: boolean;
     maxRetries?: number;
     kdfIterations?: number;
@@ -330,7 +330,7 @@ export class BackupOrchestratorService {
 
   private async recordFailure(
     backupId: string,
-    backupType: 'manual' | 'daily' | 'weekly',
+    backupType: BackupFrequency,
     startedAt: number,
     errorMessage: string
   ): Promise<RunBackupResult> {

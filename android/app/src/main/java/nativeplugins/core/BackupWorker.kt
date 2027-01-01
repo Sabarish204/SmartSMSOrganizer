@@ -45,6 +45,7 @@ class BackupWorker(
             val intervalDays = when (frequency) {
                 "daily" -> 1L
                 "weekly" -> 7L
+                "monthly" -> 30L
                 else -> {
                     cancel(context)
                     return

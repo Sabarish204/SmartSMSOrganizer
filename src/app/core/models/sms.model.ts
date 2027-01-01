@@ -96,7 +96,7 @@ export interface ClassificationRuleItem {
 export interface BackupHistoryItem {
   id: string;
   createdAtMs: number;
-  backupType: 'manual' | 'daily' | 'weekly';
+  backupType: 'manual' | 'daily' | 'weekly' | 'monthly';
   status: 'success' | 'failed';
   sizeBytes: number;
   messageCount: number;
