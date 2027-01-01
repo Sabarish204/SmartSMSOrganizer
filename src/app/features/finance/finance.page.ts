@@ -5,6 +5,7 @@ import {
   LucideChartColumn,
   LucideCircleCheck,
   LucideChevronRight,
+  LucideDownload,
   LucideEllipsisVertical,
   LucideLandmark,
   LucideLock,
@@ -14,6 +15,7 @@ import {
 import { SECURE_STORAGE_PLUGIN } from '../../core/native/native-plugins';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
+import { buildTransactionsCsv, triggerCsvDownload } from '../../core/utils/csv-export.util';
 import {
   BankAccountSummary,
   aggregateFinanceAccounts,
@@ -31,6 +33,7 @@ import { formatInrMinor } from '../../shared/utils/formatters';
     LucideChevronRight,
     LucideShieldCheck,
     LucideChartColumn,
+    LucideDownload,
     LucideSettings,
     LucideLock,
   ],
@@ -52,6 +55,10 @@ import { formatInrMinor } from '../../shared/utils/formatters';
             <svg lucideChartColumn [size]="18" class="menu-ic"></svg>
             <span>Spending Charts</span>
           </a>
+          <button type="button" class="menu-item" (click)="exportCsv()">
+            <svg lucideDownload [size]="18" class="menu-ic"></svg>
+            <span>Export CSV</span>
+          </button>
           <a class="menu-item" routerLink="/settings" (click)="menuOpen.set(false)">
             <svg lucideSettings [size]="18" class="menu-ic"></svg>
             <span>Settings</span>
@@ -283,5 +290,21 @@ export class FinancePageComponent implements OnInit {
 
   shortDate(ts: number): string {
     return new Date(ts).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  }
+
+  exportCsv(): void {
+    this.menuOpen.set(false);
+    const list = this.store.transactions();
+    if (list.length === 0) {
+      this.toast.show('No transactions to export', 'info');
+      return;
+    }
+    const csv = buildTransactionsCsv(list);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const ok = triggerCsvDownload(`smartsms-transactions-${stamp}.csv`, csv);
+    this.toast.show(
+      ok ? `Exported ${list.length} transactions (CSV)` : 'CSV export unavailable on this device',
+      ok ? 'success' : 'warning'
+    );
   }
 }

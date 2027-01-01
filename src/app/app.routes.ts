@@ -75,6 +75,11 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./features/settings/backup-history.page').then((m) => m.BackupHistoryPageComponent),
   },
+  {
+    path: 'settings/trash',
+    loadComponent: () =>
+      import('./features/settings/trash.page').then((m) => m.TrashPageComponent),
+  },
   // Legacy redirects
   { path: 'home', redirectTo: 'messages', pathMatch: 'full' },
   { path: 'inbox', redirectTo: 'messages', pathMatch: 'full' },

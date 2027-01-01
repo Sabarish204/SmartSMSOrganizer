@@ -41,6 +41,8 @@ export const SmsSenderNative = registerPlugin<SmsSenderPluginContract>('SmsSende
   web: async () => ({
     getAvailableSims: async () => ({ sims: [] }),
     sendSms: async () => ({ accepted: false, partsCount: 0 }),
+    scheduleSms: async () => ({ scheduled: false }),
+    cancelScheduledSms: async () => undefined,
     addListener: async () => ({ remove: async () => undefined }),
   }),
 });

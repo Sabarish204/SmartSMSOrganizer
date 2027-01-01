@@ -15,6 +15,7 @@ import {
   LucidePalette,
   LucideRefreshCw,
   LucideShieldCheck,
+  LucideTrash,
   LucideX,
 } from '@lucide/angular';
 import { BackupOrchestratorService } from '../../core/backup/backup-orchestrator.service';
@@ -44,6 +45,7 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
     LucideClock,
     LucideDownload,
     LucideFilter,
+    LucideTrash,
     LucideBell,
     LucideArrowLeftRight,
     LucidePalette,
@@ -89,6 +91,12 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
         <a class="s-row" routerLink="/settings/rules">
           <svg lucideFilter [size]="21" class="s-ic"></svg>
           <span class="s-label">Message rules</span>
+        </a>
+
+        <a class="s-row" routerLink="/settings/trash">
+          <svg lucideTrash [size]="21" class="s-ic"></svg>
+          <span class="s-label">Trash</span>
+          <span class="s-val">Restore</span>
         </a>
 
         <button type="button" class="s-row" (click)="openNotifications()">
@@ -158,7 +166,7 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
         <button type="button" class="s-row" (click)="aboutOpen.set(true)">
           <svg lucideInfo [size]="21" class="s-ic"></svg>
           <span class="s-label">About</span>
-          <span class="s-val">v2.18</span>
+          <span class="s-val">v2.19</span>
         </button>
       </div>
 
@@ -204,7 +212,7 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
-            <p class="muted-note">Version 2.18 (Midnight Minimal UI). 100% offline SMS categorization, unlimited SMS sync with keyset paging, OTP detection, transaction parsing, custom message rules, fast FTS5 search, swipeable tabs, working notification actions (Mark read, Delete, Copy), Daily/Weekly/Monthly AES-256-GCM Google Drive backup with past backup status, and built-in GitHub Releases updater.</p>
+            <p class="muted-note">Version 2.19 (Midnight Minimal UI). Offline SMS organizer with inline notification reply &amp; grouping, saved drafts, 5s Undo &amp; Trash, auto-detected bill/travel reminders, opt-in OTP auto-cleanup, Finance CSV export, scheduled SMS send, in-chat search, per-contact SIM memory, Daily/Weekly/Monthly AES-256-GCM Drive backup, and built-in GitHub Releases updater.</p>
           </div>
         </div>
       }

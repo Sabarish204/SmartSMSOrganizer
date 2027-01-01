@@ -239,6 +239,9 @@ export class App implements OnInit, OnDestroy {
       }
       // Fire silent scheduled encrypted Google Drive backup if due & configured.
       void this.backupOrchestrator.maybeRunScheduledAutoBackup();
+      // Auto-extract upcoming bill/travel/appointment reminders & honor opt-in OTP auto-cleanup.
+      void this.smsSync.scanSmsForReminders();
+      void this.smsSync.runOtpCleanupIfEnabled();
       // Quietly check GitHub Releases (throttled to once every 24h) & clear stale APK cache.
       void this.appUpdate.initOnLaunch();
     }

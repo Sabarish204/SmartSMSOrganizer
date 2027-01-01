@@ -395,4 +395,81 @@ describe('SmsSyncService', () => {
     const rows = await db.query<{ is_deleted_local: number }>('SELECT is_deleted_local FROM sms_messages');
     expect(rows[0]?.is_deleted_local).toBe(1);
   });
+
+  it('persists inline notification replies as outgoing SMS in SQLite', async () => {
+    await sync.applyNotificationAction(
+      {
+        type: 'reply',
+        sender: '+919800004444',
+        body: 'On my way!',
+        timestampMs: 1_766_911_000_000,
+      },
+      false
+    );
+    const rows = await db.query<{ direction: string; body: string }>(
+      'SELECT direction, body FROM sms_messages'
+    );
+    expect(rows[0]).toEqual({ direction: 'outgoing', body: 'On my way!' });
+  });
+
+  it('persists conversation drafts, per-contact SIM memory, and in-chat case-insensitive search', async () => {
+    await sync.handleIncomingEvent(
+      {
+        address: '+919800005555',
+        body: 'Remember the Airport Gate number 12',
+        timestampMs: 1_766_912_000_000,
+        isDefaultHandler: false,
+      },
+      false
+    );
+    const convId = (await sync.resolveNotificationConversationId({ sender: '+919800005555' }))!;
+
+    await sync.saveDraft(convId, 'Draft message text');
+    await sync.setConversationDefaultSim(convId, 1, 7);
+
+    const conv = (
+      await db.query<{ draft_text: string; default_sub_id: number }>(
+        'SELECT draft_text, default_sub_id FROM conversations WHERE id = ?',
+        [convId]
+      )
+    )[0];
+    expect(conv?.draft_text).toBe('Draft message text');
+    expect(conv?.default_sub_id).toBe(7);
+
+    const hits = await sync.searchConversationMessages(convId, 'airport gate');
+    expect(hits.length).toBe(1);
+  });
+
+  it('soft-deletes only expired OTP messages during cleanupExpiredOtps', async () => {
+    const oldTs = Date.now() - 10 * 86_400_000;
+    const recentTs = Date.now() - 3_600_000;
+
+    await sync.handleIncomingEvent(
+      {
+        address: 'VK-SBIOTP',
+        body: '112233 is your OTP for login. Do not share.',
+        timestampMs: oldTs,
+        isDefaultHandler: false,
+      },
+      false
+    );
+    await sync.handleIncomingEvent(
+      {
+        address: 'VK-SBIOTP',
+        body: '445566 is your OTP for login. Do not share.',
+        timestampMs: recentTs,
+        isDefaultHandler: false,
+      },
+      false
+    );
+
+    expect(await sync.countExpiredOtps(7)).toBe(1);
+    expect(await sync.cleanupExpiredOtps(7)).toBe(1);
+    expect(await sync.countExpiredOtps(7)).toBe(0);
+
+    const active = await db.query<{ otp_code: string }>(
+      'SELECT otp_code FROM sms_messages WHERE is_deleted_local = 0 AND otp_code IS NOT NULL'
+    );
+    expect(active.map((a) => a.otp_code)).toEqual(['445566']);
+  });
 });

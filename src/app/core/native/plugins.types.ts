@@ -96,6 +96,14 @@ export interface SmsSenderPluginContract {
     body: string;
     subscriptionId?: number;
   }): Promise<{ accepted: boolean; partsCount: number; systemId?: number; threadId?: number }>;
+  scheduleSms(options: {
+    scheduledId: string;
+    address: string;
+    body: string;
+    triggerAtMs: number;
+    subscriptionId?: number;
+  }): Promise<{ scheduled: boolean }>;
+  cancelScheduledSms(options: { scheduledId: string }): Promise<void>;
   addListener(
     eventName: 'smsSendStatus',
     listenerFunc: (event: SmsSendStatusEvent) => void
@@ -147,11 +155,14 @@ export interface NotificationOpenTarget {
 }
 
 export interface NotificationActionEvent {
-  type: 'mark_read' | 'delete';
+  type: 'mark_read' | 'delete' | 'reply' | 'scheduled_sent';
   systemSmsId?: number;
   sender?: string;
   timestampMs?: number;
   body?: string;
+  scheduledId?: string;
+  subId?: number;
+  status?: 'sent' | 'failed';
   createdAtMs?: number;
 }
 

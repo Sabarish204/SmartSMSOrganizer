@@ -1,24 +1,29 @@
 package com.smartsms.organizer.nativeplugins.core
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Telephony
 import android.widget.Toast
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
 import com.smartsms.organizer.nativeplugins.NotificationPlugin
 import org.json.JSONObject
 
 /**
- * Handles SMS notification actions (Mark read, Delete, Copy OTP, Copy message)
+ * Handles SMS notification actions (Reply, Mark read, Delete, Copy OTP, Copy message)
  * without logging any sensitive SMS content or OTP codes.
- * Always dispatches/buffers Mark read & Delete for local SQLite sync even when not Default SMS App.
+ * Always dispatches/buffers actions for local SQLite sync even when not Default SMS App.
  */
 class OtpCopyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -41,6 +46,68 @@ class OtpCopyReceiver : BroadcastReceiver() {
                 if (!messageBody.isNullOrBlank()) {
                     copyToClipboard(context, "SMS", messageBody, sensitive = false)
                     showToast(context, "Message copied")
+                }
+            }
+
+            NotificationHelper.ACTION_REPLY -> {
+                val replyText = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(NotificationHelper.KEY_REMOTE_REPLY)
+                    ?.toString()
+                    ?.trim()
+                if (!sender.isNullOrBlank() && !replyText.isNullOrBlank()) {
+                    if (ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.SEND_SMS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        showToast(context, "Grant SEND_SMS permission to reply")
+                        return
+                    }
+                    val sentAtMs = System.currentTimeMillis()
+                    var sentSysId = -1L
+                    val sentOk = runCatching {
+                        val smsManager = ScheduledSmsWorker.resolveSmsManager(context, null)
+                        val parts = smsManager.divideMessage(replyText)
+                        if (parts.size > 1) {
+                            smsManager.sendMultipartTextMessage(sender, null, parts, null, null)
+                        } else {
+                            smsManager.sendTextMessage(sender, null, replyText, null, null)
+                        }
+                        if (SmsRoleHelper.isDefaultSmsApp(context)) {
+                            if (systemSmsId > 0) {
+                                val readValues = ContentValues().apply {
+                                    put(Telephony.Sms.READ, 1)
+                                    put(Telephony.Sms.SEEN, 1)
+                                }
+                                context.contentResolver.update(
+                                    Telephony.Sms.CONTENT_URI,
+                                    readValues,
+                                    "${Telephony.Sms._ID} = ?",
+                                    arrayOf(systemSmsId.toString())
+                                )
+                            }
+                            val values = ContentValues().apply {
+                                put(Telephony.Sms.ADDRESS, sender)
+                                put(Telephony.Sms.BODY, replyText)
+                                put(Telephony.Sms.DATE, sentAtMs)
+                                put(Telephony.Sms.READ, 1)
+                                put(Telephony.Sms.SEEN, 1)
+                                put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                            }
+                            val uri = context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
+                            if (uri != null) {
+                                sentSysId = runCatching { ContentUris.parseId(uri) }.getOrDefault(-1L)
+                            }
+                        }
+                    }.isSuccess
+                    if (sentOk) {
+                        enqueueLocalAction(context, "mark_read", systemSmsId, sender, timestampMs, null)
+                        enqueueLocalAction(context, "reply", sentSysId, sender, sentAtMs, replyText)
+                        showToast(context, "Reply sent")
+                    } else {
+                        showToast(context, "Could not send reply")
+                        return
+                    }
                 }
             }
 

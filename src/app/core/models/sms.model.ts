@@ -36,6 +36,8 @@ export interface ConversationItem {
   isBlocked: boolean;
   isImportant: boolean;
   defaultSimSlot: 0 | 1;
+  defaultSubId?: number | null;
+  draftText?: string | null;
 }
 
 export type TransactionType = 'debit' | 'credit' | 'refund' | 'bill_due';

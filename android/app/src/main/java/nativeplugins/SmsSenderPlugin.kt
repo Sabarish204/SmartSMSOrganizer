@@ -173,6 +173,48 @@ class SmsSenderPlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun scheduleSms(call: PluginCall) {
+        if (getPermissionState("sendSms") != PermissionState.GRANTED) {
+            call.reject("SEND_SMS permission is required", "PERMISSION_DENIED")
+            return
+        }
+        val scheduledId = call.getString("scheduledId")
+            ?: return call.reject("scheduledId required", "INVALID_ARGUMENT")
+        val address = call.getString("address")?.trim()
+        val body = call.getString("body")
+        val triggerAtMs = call.getLong("triggerAtMs")
+            ?: return call.reject("triggerAtMs required", "INVALID_ARGUMENT")
+        val subId = call.getInt("subscriptionId")
+
+        if (address.isNullOrBlank() || body.isNullOrBlank()) {
+            call.reject("Recipient address and message body are required", "INVALID_ARGUMENT")
+            return
+        }
+        if (triggerAtMs <= System.currentTimeMillis() + 5_000L) {
+            call.reject("Schedule time must be in the future", "INVALID_ARGUMENT")
+            return
+        }
+
+        com.smartsms.organizer.nativeplugins.core.ScheduledSmsWorker.schedule(
+            context = context,
+            scheduledId = scheduledId,
+            address = address,
+            body = body,
+            triggerAtMs = triggerAtMs,
+            subscriptionId = subId
+        )
+        call.resolve(JSObject().apply { put("scheduled", true) })
+    }
+
+    @PluginMethod
+    fun cancelScheduledSms(call: PluginCall) {
+        val scheduledId = call.getString("scheduledId")
+            ?: return call.reject("scheduledId required", "INVALID_ARGUMENT")
+        com.smartsms.organizer.nativeplugins.core.ScheduledSmsWorker.cancel(context, scheduledId)
+        call.resolve()
+    }
+
     private fun resolveSmsManager(subscriptionId: Int?): SmsManager {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val base = context.getSystemService(SmsManager::class.java)

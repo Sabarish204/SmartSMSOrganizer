@@ -256,7 +256,11 @@ function isNumericPhoneSender(address: string): boolean {
                 </div>
                 <div class="row-bottom">
                   <span class="row-preview" [class.unread]="conv.unreadCount > 0">
-                    {{ conv.lastMessagePreview }}
+                    @if (conv.draftText) {
+                      <em class="draft-tag">Draft:</em> {{ conv.draftText }}
+                    } @else {
+                      {{ conv.lastMessagePreview }}
+                    }
                   </span>
                   @if (conv.unreadCount > 0) {
                     <span class="unread-badge">{{ conv.unreadCount > 99 ? '99+' : conv.unreadCount }}</span>
@@ -603,6 +607,7 @@ function isNumericPhoneSender(address: string): boolean {
       text-decoration: none;
     }
     .fab-btn:active { transform: scale(0.95); }
+    .draft-tag { font-style: normal; font-weight: 700; color: #f59e0b; margin-right: 3px; }
     .spin { animation: rotate 0.8s linear infinite; }
     @keyframes rotate { to { transform: rotate(360deg); } }
   `,

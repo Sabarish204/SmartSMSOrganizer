@@ -1,6 +1,7 @@
 import { MESSAGE_CATEGORIES } from '../../../core/models/category.model';
 import { BatchStatement } from '../database-driver';
 import { MIGRATION_002_BACKUP_MONTHLY } from './002_backup_monthly';
+import { MIGRATION_003_DRAFTS_SCHEDULED } from './003_drafts_scheduled';
 import { DatabaseMigration } from './migration.types';
 
 const SEED_TIME = 1_766_860_800_000;
@@ -304,4 +305,5 @@ export const MIGRATION_001_INITIAL_SCHEMA: DatabaseMigration = {
 export const ALL_MIGRATIONS: readonly DatabaseMigration[] = [
   MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_BACKUP_MONTHLY,
+  MIGRATION_003_DRAFTS_SCHEDULED,
 ];

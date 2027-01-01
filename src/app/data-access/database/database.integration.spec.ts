@@ -41,9 +41,9 @@ describe('SQLite Database Integration & 10k Scale Benchmark', () => {
     await db.close();
   });
 
-  it('applies Migrations v1-v2 idempotently with 12 seeded categories, monthly backup support, and FTS5 enabled', async () => {
+  it('applies Migrations v1-v3 idempotently with 12 seeded categories, monthly backup, drafts, scheduled SMS, and FTS5', async () => {
     expect(db.status()).toBe('ready');
-    expect(db.schemaVersion()).toBe(2);
+    expect(db.schemaVersion()).toBe(3);
     expect(db.fts5Enabled()).toBe(true);
 
     const categories = await categoryDao.findAll();
@@ -67,6 +67,28 @@ describe('SQLite Database Integration & 10k Scale Benchmark', () => {
     });
     const recent = await backupDao.findRecent(5);
     expect(recent[0]?.backup_type).toBe('monthly');
+
+    // Verify Migration v3 draft_text column exists.
+    await db.run(
+      `INSERT INTO conversations (sender_address, sender_normalized, primary_category_id, draft_text, created_at, updated_at)
+       VALUES ('+919800000001', '9800000001', 'personal', 'Hello draft', 1000, 1000)`
+    );
+    const convs = await db.query<{ id: number; draft_text: string }>(
+      'SELECT id, draft_text FROM conversations WHERE sender_normalized = ?',
+      ['9800000001']
+    );
+    expect(convs[0]?.draft_text).toBe('Hello draft');
+
+    await db.run(
+      `INSERT INTO scheduled_sms (id, conversation_id, address, body, scheduled_at_ms, status, created_at, updated_at)
+       VALUES ('sch_1', ?, '+919800000001', 'Happy New Year', 9999999999999, 'pending', 1000, 1000)`,
+      [convs[0].id]
+    );
+    const sched = await db.query<{ status: string }>(
+      'SELECT status FROM scheduled_sms WHERE id = ?',
+      ['sch_1']
+    );
+    expect(sched[0]?.status).toBe('pending');
 
     const rerun = await db.initialize(db.requireDriver());
     expect(rerun?.appliedVersions).toEqual([]);

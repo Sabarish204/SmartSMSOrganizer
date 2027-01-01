@@ -430,4 +430,21 @@ export class SyntheticDataService {
       return copy;
     });
   }
+
+  setDraft(conversationId: number, draftText: string): void {
+    const clean = draftText.trim().length > 0 ? draftText : null;
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === conversationId ? { ...c, draftText: clean } : c))
+    );
+  }
+
+  setConversationDefaultSim(conversationId: number, slot: 0 | 1, subId?: number | null): void {
+    this.conversations.update((list) =>
+      list.map((c) =>
+        c.id === conversationId
+          ? { ...c, defaultSimSlot: slot, defaultSubId: subId ?? c.defaultSubId }
+          : c
+      )
+    );
+  }
 }

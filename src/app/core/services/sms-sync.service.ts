@@ -32,9 +32,11 @@ import type {
   SmsMessageRow,
   TransactionRow,
 } from '../../data-access/models/db-entities';
+import { ReminderRepository } from '../../data-access/repositories/reminder.repository';
 import { SettingsRepository } from '../../data-access/repositories/settings.repository';
 import { normalizeAddress } from '../../data-access/utils/dedup.util';
 import { classifySms } from '../engines/classifier.engine';
+import { extractReminderFromSms } from '../engines/reminder-extractor.engine';
 import { SmartOrganizationService } from '../engines/smart-organization.service';
 import { AppLoggerService } from './app-logger.service';
 import { SyntheticDataService } from './synthetic-data.service';
@@ -77,6 +79,7 @@ export class SmsSyncService {
   private readonly organizer = inject(SmartOrganizationService);
   private readonly categoryDao = inject(CategoryDao);
   private readonly convDao = inject(ConversationDao);
+  private readonly reminderRepo = inject(ReminderRepository);
   private readonly settingsRepo = inject(SettingsRepository);
   private readonly db = inject(DatabaseService);
   private readonly store = inject(SyntheticDataService);
@@ -419,10 +422,52 @@ export class SmsSyncService {
     rehydrate = true
   ): Promise<boolean> {
     if (this.db.status() !== 'ready') return false;
+
+    const now = Date.now();
+    if (action.type === 'reply' && action.sender && action.body) {
+      await this.organizer.classifyAndIngest({
+        systemSmsId: action.systemSmsId && action.systemSmsId > 0 ? action.systemSmsId : null,
+        address: action.sender,
+        body: action.body,
+        direction: 'outgoing',
+        status: 'sent',
+        simSubId: action.subId ?? null,
+        timestampMs: action.timestampMs ?? now,
+        isRead: true,
+      });
+      if (rehydrate && Capacitor.isNativePlatform()) {
+        await this.hydrateStoreFromDatabase();
+      }
+      return true;
+    }
+
+    if (action.type === 'scheduled_sent' && action.scheduledId) {
+      const nextStatus = action.status === 'sent' ? 'sent' : 'failed';
+      await this.db.run(
+        'UPDATE scheduled_sms SET status = ?, error_message = ?, updated_at = ? WHERE id = ?',
+        [nextStatus, nextStatus === 'failed' ? 'Send failed' : null, now, action.scheduledId]
+      );
+      if (nextStatus === 'sent' && action.sender && action.body) {
+        await this.organizer.classifyAndIngest({
+          systemSmsId: action.systemSmsId && action.systemSmsId > 0 ? action.systemSmsId : null,
+          address: action.sender,
+          body: action.body,
+          direction: 'outgoing',
+          status: 'sent',
+          simSubId: action.subId ?? null,
+          timestampMs: action.timestampMs ?? now,
+          isRead: true,
+        });
+      }
+      if (rehydrate && Capacitor.isNativePlatform()) {
+        await this.hydrateStoreFromDatabase();
+      }
+      return true;
+    }
+
     const target = await this.findMessageForNotificationAction(action);
     if (!target) return false;
 
-    const now = Date.now();
     if (action.type === 'mark_read') {
       await this.db.run(
         'UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE id = ?',
@@ -488,6 +533,168 @@ export class SmsSyncService {
     }
 
     return null;
+  }
+
+  async saveDraft(conversationId: number, draftText: string): Promise<void> {
+    const clean = draftText.trim().length > 0 ? draftText : null;
+    this.store.setDraft(conversationId, clean ?? '');
+    if (this.db.status() !== 'ready') return;
+    try {
+      await this.db.run(
+        'UPDATE conversations SET draft_text = ?, updated_at = ? WHERE id = ?',
+        [clean, Date.now(), conversationId]
+      );
+    } catch {
+      // ignore if column unavailable
+    }
+  }
+
+  async setConversationDefaultSim(
+    conversationId: number,
+    slot: 0 | 1,
+    subId?: number | null
+  ): Promise<void> {
+    this.store.setConversationDefaultSim(conversationId, slot, subId);
+    if (this.db.status() !== 'ready') return;
+    try {
+      const value = subId !== undefined && subId !== null ? subId : slot === 1 ? 2 : 1;
+      await this.db.run(
+        'UPDATE conversations SET default_sub_id = ?, updated_at = ? WHERE id = ?',
+        [value, Date.now(), conversationId]
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async restoreDeletedMessage(messageId: number, conversationId: number): Promise<void> {
+    if (this.db.status() !== 'ready') return;
+    await this.db.run(
+      'UPDATE sms_messages SET is_deleted_local = 0, updated_at = ? WHERE id = ?',
+      [Date.now(), messageId]
+    );
+    await this.convDao.recalculateStats(conversationId);
+    if (Capacitor.isNativePlatform()) {
+      await this.hydrateStoreFromDatabase();
+    }
+  }
+
+  async searchConversationMessages(
+    conversationId: number,
+    rawQuery: string
+  ): Promise<number[]> {
+    const q = rawQuery.trim();
+    if (!q) return [];
+    if (this.db.status() !== 'ready') {
+      const lower = q.toLowerCase();
+      return this.store
+        .getMessagesForConversation(conversationId)
+        .filter((m) => m.body.toLowerCase().includes(lower))
+        .map((m) => m.id);
+    }
+    const rows = await this.db.query<{ id: number }>(
+      `SELECT id FROM sms_messages
+       WHERE conversation_id = ? AND is_deleted_local = 0 AND body LIKE ? COLLATE NOCASE
+       ORDER BY timestamp_ms ASC, id ASC
+       LIMIT 200`,
+      [conversationId, `%${q}%`]
+    );
+    return rows.map((r) => r.id);
+  }
+
+  async scanSmsForReminders(limit = 400): Promise<number> {
+    if (this.db.status() !== 'ready') return 0;
+    const rows = await this.db.query<{
+      id: number;
+      dedup_hash: string;
+      address: string;
+      body: string;
+      timestamp_ms: number;
+    }>(
+      `SELECT id, dedup_hash, address, body, timestamp_ms
+       FROM sms_messages
+       WHERE is_deleted_local = 0 AND direction = 'incoming'
+       ORDER BY timestamp_ms DESC
+       LIMIT ?`,
+      [limit]
+    );
+    const existing = await this.db.query<{ message_dedup_hash: string | null }>(
+      'SELECT message_dedup_hash FROM reminders WHERE message_dedup_hash IS NOT NULL'
+    );
+    const seen = new Set(existing.map((e) => e.message_dedup_hash).filter(Boolean));
+    const cutoffMs = Date.now() - 24 * 3_600_000;
+    let created = 0;
+
+    for (const row of rows) {
+      if (seen.has(row.dedup_hash)) continue;
+      const extracted = extractReminderFromSms(row.address, row.body, row.timestamp_ms);
+      if (!extracted || extracted.dueAtMs < cutoffMs) continue;
+      await this.reminderRepo.create({
+        id: `auto_${row.id}`,
+        messageId: row.id,
+        messageDedupHash: row.dedup_hash,
+        title: extracted.title,
+        description: extracted.description,
+        type: extracted.reminderType,
+        dueAtMs: extracted.dueAtMs,
+        amountMinor: extracted.amountMinor,
+        currency: 'INR',
+      });
+      seen.add(row.dedup_hash);
+      created += 1;
+    }
+
+    if (created > 0 && Capacitor.isNativePlatform()) {
+      await this.hydrateStoreFromDatabase();
+    }
+    return created;
+  }
+
+  async countExpiredOtps(retentionDays: number): Promise<number> {
+    if (this.db.status() !== 'ready') return 0;
+    const cutoffMs = Date.now() - retentionDays * 86_400_000;
+    const rows = await this.db.query<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM sms_messages
+       WHERE is_deleted_local = 0 AND otp_code IS NOT NULL AND timestamp_ms < ?`,
+      [cutoffMs]
+    );
+    return rows[0]?.cnt ?? 0;
+  }
+
+  async cleanupExpiredOtps(retentionDays: number): Promise<number> {
+    if (this.db.status() !== 'ready') return 0;
+    const cutoffMs = Date.now() - retentionDays * 86_400_000;
+    const affected = await this.db.query<{ id: number; conversation_id: number }>(
+      `SELECT id, conversation_id FROM sms_messages
+       WHERE is_deleted_local = 0 AND otp_code IS NOT NULL AND timestamp_ms < ?`,
+      [cutoffMs]
+    );
+    if (affected.length === 0) return 0;
+
+    const now = Date.now();
+    await this.db.run(
+      `UPDATE sms_messages SET is_deleted_local = 1, updated_at = ?
+       WHERE is_deleted_local = 0 AND otp_code IS NOT NULL AND timestamp_ms < ?`,
+      [now, cutoffMs]
+    );
+    const convIds = new Set(affected.map((a) => a.conversation_id));
+    for (const cid of convIds) {
+      await this.convDao.recalculateStats(cid);
+    }
+    if (Capacitor.isNativePlatform()) {
+      await this.hydrateStoreFromDatabase();
+    }
+    return affected.length;
+  }
+
+  async runOtpCleanupIfEnabled(): Promise<number> {
+    if (this.db.status() !== 'ready') return 0;
+    const enabled = await this.settingsRepo.getPreference<boolean>('otp.auto_cleanup_enabled', false);
+    const days = await this.settingsRepo.getPreference<number>('otp.retention_days', 7);
+    this.store.otpAutoCleanupEnabled.set(enabled);
+    this.store.otpRetentionDays.set(days);
+    if (!enabled) return 0;
+    return this.cleanupExpiredOtps(days);
   }
 
   async importSystemMessages(
@@ -843,6 +1050,8 @@ export class SmsSyncService {
         isBlocked: c.is_blocked === 1,
         isImportant: cat === 'banking' || cat === 'transactions' || cat === 'otp' || cat === 'bills' || c.is_pinned === 1,
         defaultSimSlot: c.default_sub_id && c.default_sub_id > 1 ? 1 : 0,
+        defaultSubId: c.default_sub_id,
+        draftText: c.draft_text ?? null,
       };
     });
 

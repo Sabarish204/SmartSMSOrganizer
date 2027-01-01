@@ -9,6 +9,7 @@ import {
   LucideEllipsisVertical,
   LucidePlus,
   LucideReceipt,
+  LucideRefreshCw,
   LucideSettings,
   LucideSmartphone,
   LucideTrash,
@@ -17,6 +18,7 @@ import {
 } from '@lucide/angular';
 import { ReminderItem, ReminderType } from '../../core/models/sms.model';
 import { HapticsService } from '../../core/services/haptics.service';
+import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
 import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
@@ -34,6 +36,7 @@ import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
     LucideSmartphone,
     LucideBanknote,
     LucideReceipt,
+    LucideRefreshCw,
     LucideCalendar,
     LucideCheck,
     LucideTrash,
@@ -54,6 +57,10 @@ import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
       @if (menuOpen()) {
         <div class="menu-backdrop" (click)="menuOpen.set(false)" role="presentation"></div>
         <div class="overflow-menu" role="menu">
+          <button type="button" class="menu-item" (click)="scanSms()">
+            <svg lucideRefreshCw [size]="18" class="menu-ic"></svg>
+            <span>Scan SMS for reminders</span>
+          </button>
           <a class="menu-item" routerLink="/settings" (click)="menuOpen.set(false)">
             <svg lucideSettings [size]="18" class="menu-ic"></svg>
             <span>Settings</span>
@@ -302,8 +309,18 @@ import { formatInrMinor, formatShortDate } from '../../shared/utils/formatters';
 })
 export class RemindersPageComponent {
   readonly store = inject(SyntheticDataService);
+  private readonly smsSync = inject(SmsSyncService);
   private readonly toast = inject(ToastService);
   private readonly haptics = inject(HapticsService);
+
+  async scanSms(): Promise<void> {
+    this.menuOpen.set(false);
+    const added = await this.smsSync.scanSmsForReminders(500);
+    this.toast.show(
+      added > 0 ? `Found ${added} new reminder(s) in SMS` : 'No new bill or travel reminders found',
+      added > 0 ? 'success' : 'info'
+    );
+  }
 
   readonly tab = signal<'active' | 'history'>('active');
   readonly menuOpen = signal(false);

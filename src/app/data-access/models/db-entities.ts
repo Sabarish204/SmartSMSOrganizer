@@ -61,6 +61,20 @@ export interface ConversationRow {
   is_muted: number;
   is_blocked: number;
   default_sub_id: number | null;
+  draft_text?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduledSmsRow {
+  id: string;
+  conversation_id: number;
+  address: string;
+  body: string;
+  subscription_id: number | null;
+  scheduled_at_ms: number;
+  status: 'pending' | 'sent' | 'cancelled' | 'failed';
+  error_message: string | null;
   created_at: number;
   updated_at: number;
 }

@@ -1,6 +1,7 @@
 import {
   Component,
   ElementRef,
+  OnDestroy,
   OnInit,
   ViewChild,
   computed,
@@ -20,12 +21,16 @@ import {
   LucideBell,
   LucideCheck,
   LucideCheckCheck,
+  LucideChevronDown,
+  LucideChevronUp,
+  LucideClock,
   LucideCopy,
   LucideEllipsisVertical,
   LucideFolderInput,
   LucideForward,
   LucideInfo,
   LucidePin,
+  LucideSearch,
   LucideSend,
   LucideSquareCheck,
   LucideStar,
@@ -43,6 +48,7 @@ import { HapticsService } from '../../core/services/haptics.service';
 import { SmsSyncService } from '../../core/services/sms-sync.service';
 import { SyntheticDataService } from '../../core/services/synthetic-data.service';
 import { ToastService } from '../../core/services/toast.service';
+import type { ScheduledSmsRow } from '../../data-access/models/db-entities';
 import { ConversationDao } from '../../data-access/dao/conversation.dao';
 import { SmsMessageDao } from '../../data-access/dao/sms-message.dao';
 import { DatabaseService } from '../../data-access/database/database.service';
@@ -93,6 +99,10 @@ const QUICK_REPLIES = [
     LucideUserPlus,
     LucideCheck,
     LucideCheckCheck,
+    LucideChevronDown,
+    LucideChevronUp,
+    LucideClock,
+    LucideSearch,
     CategoryBadgeComponent,
   ],
   template: `
@@ -140,6 +150,14 @@ const QUICK_REPLIES = [
             <button
               type="button"
               class="hdr-btn"
+              aria-label="Search in conversation"
+              (click)="toggleThreadSearch()"
+            >
+              <svg lucideSearch [size]="20"></svg>
+            </button>
+            <button
+              type="button"
+              class="hdr-btn"
               aria-label="Conversation options"
               (click)="menuOpen.set(!menuOpen())"
             >
@@ -149,6 +167,32 @@ const QUICK_REPLIES = [
             <h1 class="hdr-title">Conversation not found</h1>
           }
         </header>
+      }
+
+      @if (threadSearchOpen()) {
+        <div class="thread-search-bar" role="search">
+          <input
+            type="search"
+            placeholder="Find in chat..."
+            aria-label="Search messages in this chat"
+            [value]="threadSearchQuery()"
+            (input)="onThreadSearchInput($event)"
+          />
+          @if (threadSearchQuery().trim().length > 0) {
+            <span class="search-cnt">
+              {{ searchMatchIds().length > 0 ? (searchMatchIdx() + 1) + '/' + searchMatchIds().length : '0' }}
+            </span>
+            <button type="button" class="hdr-btn sm" aria-label="Previous match" (click)="stepSearchMatch(-1)">
+              <svg lucideChevronUp [size]="18"></svg>
+            </button>
+            <button type="button" class="hdr-btn sm" aria-label="Next match" (click)="stepSearchMatch(1)">
+              <svg lucideChevronDown [size]="18"></svg>
+            </button>
+          }
+          <button type="button" class="hdr-btn sm" aria-label="Close search" (click)="toggleThreadSearch()">
+            <svg lucideX [size]="18"></svg>
+          </button>
+        </div>
       }
 
       @if (menuOpen() && conversation(); as conv) {
@@ -214,8 +258,10 @@ const QUICK_REPLIES = [
           @for (msg of group.messages; track msg.id) {
             <div
               class="msg-row"
+              [attr.id]="'msg-' + msg.id"
               [class.outgoing]="msg.direction === 'outgoing'"
               [class.selected]="selectedIds().has(msg.id)"
+              [class.search-hit]="activeSearchMatchId() === msg.id"
               (click)="onBubbleTap(msg)"
               (keydown.enter)="onBubbleTap(msg)"
               (pointerdown)="startLongPress(msg)"
@@ -285,6 +331,15 @@ const QUICK_REPLIES = [
 
       @if (conversation(); as conv) {
         <footer class="composer-dock">
+          @if (scheduledItems().length > 0) {
+            <div class="sched-banner" role="status">
+              <svg lucideClock [size]="14"></svg>
+              <span class="sched-txt">
+                Scheduled ({{ scheduledItems().length }}): {{ scheduledItems()[0].body }} · {{ formatSched(scheduledItems()[0].scheduled_at_ms) }}
+              </span>
+              <button type="button" class="sched-cancel" (click)="cancelScheduled(scheduledItems()[0].id)">Cancel</button>
+            </div>
+          }
           @if (showQuickReplies() && !isSelecting()) {
             <div class="quick-row" aria-label="Quick replies">
               @for (reply of quickReplies; track reply) {
@@ -308,9 +363,18 @@ const QUICK_REPLIES = [
               placeholder="Message..."
               aria-label="Reply message"
               [ngModel]="draft()"
-              (ngModelChange)="draft.set($event)"
+              (ngModelChange)="onDraftChange($event)"
               (keydown.enter)="send(conv.id, conv.senderAddress)"
             />
+            <button
+              type="button"
+              class="sched-btn"
+              [disabled]="!draft().trim() || isSending()"
+              aria-label="Schedule message"
+              (click)="openScheduleModal()"
+            >
+              <svg lucideClock [size]="17"></svg>
+            </button>
             <button
               type="button"
               class="send-btn"
@@ -452,6 +516,37 @@ const QUICK_REPLIES = [
           </div>
         </div>
       }
+
+      @if (scheduleSheetOpen() && conversation(); as conv) {
+        <div class="sheet-backdrop" (click)="scheduleSheetOpen.set(false)" role="presentation">
+          <div
+            class="sheet-panel"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="scheduleSheetOpen.set(false)"
+            role="dialog"
+            aria-label="Schedule message"
+          >
+            <div class="sheet-header">
+              <h2>Schedule message</h2>
+              <button type="button" class="hdr-btn" aria-label="Close" (click)="scheduleSheetOpen.set(false)">
+                <svg lucideX [size]="18"></svg>
+              </button>
+            </div>
+            <div class="sheet-btn-stack">
+              <button type="button" class="btn-secondary full-btn" (click)="schedulePreset(conv.id, conv.senderAddress, '1h')">In 1 hour</button>
+              <button type="button" class="btn-secondary full-btn" (click)="schedulePreset(conv.id, conv.senderAddress, 'tonight')">Tonight, 8:00 PM</button>
+              <button type="button" class="btn-secondary full-btn" (click)="schedulePreset(conv.id, conv.senderAddress, 'tomorrow')">Tomorrow, 9:00 AM</button>
+            </div>
+            <div class="field sched-custom">
+              <label for="schedDateTime">Custom date &amp; time</label>
+              <input id="schedDateTime" type="datetime-local" [ngModel]="scheduleCustom()" (ngModelChange)="scheduleCustom.set($event)" />
+            </div>
+            <button type="button" class="btn-primary full-btn" (click)="schedulePreset(conv.id, conv.senderAddress, 'custom')">
+              Schedule Send
+            </button>
+          </div>
+        </div>
+      }
     </div>
   `,
   styles: `
@@ -510,9 +605,20 @@ const QUICK_REPLIES = [
     .contact-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 8px; border: none; border-bottom: 1px solid var(--divider); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
     .contact-item span, .empty-note { font-size: 12px; color: var(--text-secondary); }
     .load-older-btn { align-self: center; margin: 6px 0 8px; padding: 6px 14px; border-radius: 9999px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .hdr-btn.sm { width: 32px; height: 32px; }
+    .thread-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--bg-header-slate); border-bottom: 1px solid var(--divider); flex-shrink: 0; }
+    .thread-search-bar input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border-radius: 9999px; border: 1px solid var(--divider); background: var(--bg-app); color: var(--text-primary); font-size: 14px; outline: none; }
+    .search-cnt { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+    .msg-row.search-hit .bubble { outline: 2px solid #f59e0b; }
+    .sched-banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: rgba(116,133,199,.14); color: var(--accent); font-size: 12px; }
+    .sched-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sched-cancel { border: none; background: transparent; color: var(--danger); font-size: 12px; font-weight: 700; cursor: pointer; }
+    .sched-custom { margin: 12px 0; }
+    .sched-btn { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border-strong); background: transparent; color: var(--text-secondary); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
+    .sched-btn:disabled { opacity: 0.35; }
   `,
 })
-export class ConversationPageComponent implements OnInit {
+export class ConversationPageComponent implements OnInit, OnDestroy {
   @ViewChild('messagesScroll') private messagesScroll?: ElementRef<HTMLElement>;
 
   readonly id = input.required<string>();
@@ -554,6 +660,21 @@ export class ConversationPageComponent implements OnInit {
   private readonly dbTotalCount = signal(0);
   private readonly deletedIds = signal<Set<number>>(new Set());
   readonly loadingOlder = signal(false);
+
+  readonly threadSearchOpen = signal(false);
+  readonly threadSearchQuery = signal('');
+  readonly searchMatchIds = signal<number[]>([]);
+  readonly searchMatchIdx = signal(0);
+  readonly activeSearchMatchId = computed(() => {
+    const ids = this.searchMatchIds();
+    return ids.length > 0 ? ids[this.searchMatchIdx()] ?? null : null;
+  });
+
+  readonly scheduleSheetOpen = signal(false);
+  readonly scheduleCustom = signal(new Date(Date.now() + 3_600_000).toISOString().slice(0, 16));
+  readonly scheduledItems = signal<ScheduledSmsRow[]>([]);
+  private draftTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly convId = computed(() => Number(this.id()));
   readonly conversation = computed(() => this.store.getConversation(this.convId()));
@@ -630,11 +751,25 @@ export class ConversationPageComponent implements OnInit {
     const conv = this.conversation();
     if (conv) {
       this.selectedSim.set(conv.defaultSimSlot);
+      if (conv.draftText) this.draft.set(conv.draftText);
       void this.smsSync.markConversationRead(conv.id);
     }
     void this.loadSims();
     void this.loadInitialThreadFromDb();
+    void this.loadScheduledItems();
     this.scrollToBottom();
+  }
+
+  ngOnDestroy(): void {
+    if (this.draftTimer) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = null;
+      void this.smsSync.saveDraft(this.convId(), this.draft());
+    }
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
   }
 
   private async loadInitialThreadFromDb(): Promise<void> {
@@ -813,8 +948,10 @@ export class ConversationPageComponent implements OnInit {
     }
     await this.haptics.medium();
     this.toast.show(
-      sel.length === 1 ? 'Message deleted' : `Deleted ${sel.length} messages`,
-      'info'
+      sel.length === 1 ? 'Moved to Trash' : `Moved ${sel.length} to Trash`,
+      'info',
+      5000,
+      { label: 'Undo', callback: () => void this.undoDelete(sel) }
     );
     if (this.threadMessages().length === 0) {
       void this.router.navigate(['/messages']);
@@ -825,10 +962,27 @@ export class ConversationPageComponent implements OnInit {
     this.detailsMessage.set(null);
     await this.deleteMessageInternal(msg);
     await this.haptics.medium();
-    this.toast.show('Message deleted', 'info');
+    this.toast.show('Moved to Trash', 'info', 5000, {
+      label: 'Undo',
+      callback: () => void this.undoDelete([msg]),
+    });
     if (this.threadMessages().length === 0) {
       void this.router.navigate(['/messages']);
     }
+  }
+
+  private async undoDelete(msgs: SmsMessageItem[]): Promise<void> {
+    const restoredIds = new Set(msgs.map((m) => m.id));
+    for (const msg of msgs) {
+      await this.smsSync.restoreDeletedMessage(msg.id, msg.conversationId);
+    }
+    this.deletedIds.update((prev) => {
+      const next = new Set(prev);
+      for (const id of restoredIds) next.delete(id);
+      return next;
+    });
+    void this.loadInitialThreadFromDb();
+    this.toast.show('Restored', 'success');
   }
 
   time(ts: number): string {
@@ -842,10 +996,22 @@ export class ConversationPageComponent implements OnInit {
   cycleSim(): void {
     const count = Math.max(2, this.availableSims().length);
     this.selectedSim.update((i) => (i + 1 >= count ? 0 : (i + 1) as 0 | 1));
+    const slot = this.selectedSim();
+    const activeSim = this.availableSims()[slot];
+    void this.smsSync.setConversationDefaultSim(this.convId(), slot, activeSim?.subscriptionId ?? null);
+  }
+
+  onDraftChange(value: string): void {
+    this.draft.set(value);
+    if (this.draftTimer) clearTimeout(this.draftTimer);
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = null;
+      void this.smsSync.saveDraft(this.convId(), value);
+    }, 250);
   }
 
   useQuickReply(text: string): void {
-    this.draft.set(text);
+    this.onDraftChange(text);
   }
 
   toggleQuickReplies(): void {
@@ -867,10 +1033,16 @@ export class ConversationPageComponent implements OnInit {
             body,
             subscriptionId: activeSim?.subscriptionId,
           });
-          this.draft.set('');
+          this.clearDraftAfterSend(conversationId);
+          void this.smsSync.setConversationDefaultSim(
+            conversationId,
+            this.selectedSim(),
+            activeSim?.subscriptionId ?? null
+          );
           await this.haptics.light();
           this.toast.show('SMS sent', 'success');
           await this.smsSync.requestPermissionsAndSync(100, 50);
+          void this.loadInitialThreadFromDb();
           this.scrollToBottom();
           return;
         } catch {
@@ -879,13 +1051,22 @@ export class ConversationPageComponent implements OnInit {
         }
       }
       this.store.sendSyntheticReply(conversationId, body, this.selectedSim());
-      this.draft.set('');
+      this.clearDraftAfterSend(conversationId);
       await this.haptics.light();
       this.toast.show('Reply added', 'success');
       this.scrollToBottom();
     } finally {
       this.isSending.set(false);
     }
+  }
+
+  private clearDraftAfterSend(conversationId: number): void {
+    if (this.draftTimer) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = null;
+    }
+    this.draft.set('');
+    void this.smsSync.saveDraft(conversationId, '');
   }
 
   async copyText(text: string, _label?: string): Promise<void> {
@@ -1066,15 +1247,10 @@ export class ConversationPageComponent implements OnInit {
   private async deleteMessageInternal(msg: SmsMessageItem): Promise<void> {
     if (Capacitor.isNativePlatform() && this.db.status() === 'ready') {
       try {
-        const row = await this.smsDao.findById(msg.id);
-        if (row?.system_sms_id) {
-          try {
-            await this.reader.deleteMessage({ systemId: row.system_sms_id });
-          } catch {
-            // Non-default SMS app cannot delete from system provider.
-          }
-        }
-        await this.db.run('DELETE FROM sms_messages WHERE id = ?', [msg.id]);
+        await this.db.run(
+          'UPDATE sms_messages SET is_deleted_local = 1, updated_at = ? WHERE id = ?',
+          [Date.now(), msg.id]
+        );
         await this.convDao.recalculateStats(msg.conversationId);
       } catch {
         // Proceed with UI removal.
@@ -1095,11 +1271,189 @@ export class ConversationPageComponent implements OnInit {
     try {
       const { sims } = await this.sender.getAvailableSims();
       this.availableSims.set(sims);
+      const conv = this.conversation();
+      if (conv?.defaultSubId) {
+        const rememberedIdx = sims.findIndex((s) => s.subscriptionId === conv.defaultSubId);
+        if (rememberedIdx === 0 || rememberedIdx === 1) {
+          this.selectedSim.set(rememberedIdx);
+          return;
+        }
+      }
       const defaultIdx = sims.findIndex((s) => s.isDefaultSms);
       if (defaultIdx === 0 || defaultIdx === 1) this.selectedSim.set(defaultIdx);
     } catch {
       // ignore
     }
+  }
+
+  toggleThreadSearch(): void {
+    const next = !this.threadSearchOpen();
+    this.threadSearchOpen.set(next);
+    if (!next) {
+      this.threadSearchQuery.set('');
+      this.searchMatchIds.set([]);
+      this.searchMatchIdx.set(0);
+    }
+  }
+
+  onThreadSearchInput(ev: Event): void {
+    const q = (ev.target as HTMLInputElement).value;
+    this.threadSearchQuery.set(q);
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => {
+      void this.runThreadSearch(q);
+    }, 180);
+  }
+
+  private async runThreadSearch(q: string): Promise<void> {
+    const ids = await this.smsSync.searchConversationMessages(this.convId(), q);
+    this.searchMatchIds.set(ids);
+    const lastIdx = Math.max(0, ids.length - 1);
+    this.searchMatchIdx.set(lastIdx);
+    if (ids.length > 0) {
+      await this.scrollToMessageId(ids[lastIdx]);
+    }
+  }
+
+  stepSearchMatch(delta: -1 | 1): void {
+    const ids = this.searchMatchIds();
+    if (ids.length === 0) return;
+    const next = (this.searchMatchIdx() + delta + ids.length) % ids.length;
+    this.searchMatchIdx.set(next);
+    void this.scrollToMessageId(ids[next]);
+  }
+
+  private async scrollToMessageId(msgId: number): Promise<void> {
+    if (!this.threadMessages().some((m) => m.id === msgId) && this.hasOlderMessages()) {
+      const page = await this.smsSync.loadConversationMessages(this.convId(), this.dbTotalCount(), 0);
+      this.dbMessages.set(page.items);
+      this.dbTotalCount.set(page.total);
+    }
+    setTimeout(() => {
+      const el = this.messagesScroll?.nativeElement.querySelector(`#msg-${msgId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+  }
+
+  openScheduleModal(): void {
+    if (!this.draft().trim()) return;
+    this.scheduleCustom.set(new Date(Date.now() + 3_600_000).toISOString().slice(0, 16));
+    this.scheduleSheetOpen.set(true);
+  }
+
+  async schedulePreset(
+    conversationId: number,
+    address: string,
+    mode: '1h' | 'tonight' | 'tomorrow' | 'custom'
+  ): Promise<void> {
+    const body = this.draft().trim();
+    if (!body) return;
+    const now = new Date();
+    let targetMs = Date.now() + 3_600_000;
+    if (mode === 'tonight') {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 0, 0, 0);
+      targetMs = d.getTime() > Date.now() ? d.getTime() : d.getTime() + 86_400_000;
+    } else if (mode === 'tomorrow') {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
+      targetMs = d.getTime();
+    } else if (mode === 'custom') {
+      const parsed = Date.parse(this.scheduleCustom());
+      if (!Number.isFinite(parsed) || parsed <= Date.now() + 10_000) {
+        this.toast.show('Pick a future date and time', 'warning');
+        return;
+      }
+      targetMs = parsed;
+    }
+
+    const scheduledId = `sch_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+    const activeSim = this.availableSims()[this.selectedSim()];
+    const tsNow = Date.now();
+    this.scheduleSheetOpen.set(false);
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await this.sender.scheduleSms({
+          scheduledId,
+          address,
+          body,
+          triggerAtMs: targetMs,
+          subscriptionId: activeSim?.subscriptionId,
+        });
+      } catch {
+        this.toast.show('Grant SEND_SMS permission to schedule messages', 'warning');
+        return;
+      }
+    }
+
+    if (this.db.status() === 'ready') {
+      await this.db.run(
+        `INSERT INTO scheduled_sms (id, conversation_id, address, body, subscription_id, scheduled_at_ms, status, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+        [scheduledId, conversationId, address, body, activeSim?.subscriptionId ?? null, targetMs, tsNow, tsNow]
+      );
+      await this.loadScheduledItems();
+    } else {
+      this.scheduledItems.update((list) => [
+        ...list,
+        {
+          id: scheduledId,
+          conversation_id: conversationId,
+          address,
+          body,
+          subscription_id: activeSim?.subscriptionId ?? null,
+          scheduled_at_ms: targetMs,
+          status: 'pending',
+          error_message: null,
+          created_at: tsNow,
+          updated_at: tsNow,
+        },
+      ]);
+    }
+
+    this.clearDraftAfterSend(conversationId);
+    this.toast.show(`Scheduled for ${this.formatSched(targetMs)}`, 'success');
+  }
+
+  async cancelScheduled(scheduledId: string): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await this.sender.cancelScheduledSms({ scheduledId });
+      } catch {
+        // continue
+      }
+    }
+    if (this.db.status() === 'ready') {
+      await this.db.run(
+        `UPDATE scheduled_sms SET status = 'cancelled', updated_at = ? WHERE id = ?`,
+        [Date.now(), scheduledId]
+      );
+    }
+    this.scheduledItems.update((list) => list.filter((x) => x.id !== scheduledId));
+    this.toast.show('Scheduled message cancelled', 'info');
+  }
+
+  private async loadScheduledItems(): Promise<void> {
+    if (this.db.status() !== 'ready') return;
+    try {
+      const rows = await this.db.query<ScheduledSmsRow>(
+        `SELECT * FROM scheduled_sms
+         WHERE conversation_id = ? AND status = 'pending'
+         ORDER BY scheduled_at_ms ASC`,
+        [this.convId()]
+      );
+      this.scheduledItems.set(rows);
+    } catch {
+      this.scheduledItems.set([]);
+    }
+  }
+
+  formatSched(ts: number): string {
+    return new Date(ts).toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
   }
 
   scrollToBottom(smooth = false): void {
