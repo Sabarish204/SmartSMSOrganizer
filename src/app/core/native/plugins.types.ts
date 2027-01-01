@@ -56,6 +56,7 @@ export interface SmsReaderPluginContract {
 export interface IncomingSmsEvent {
   systemId?: number;
   threadId?: number;
+  notificationId?: number;
   address: string;
   body: string;
   timestampMs: number;
@@ -145,6 +146,15 @@ export interface NotificationOpenTarget {
   conversationId?: number;
 }
 
+export interface NotificationActionEvent {
+  type: 'mark_read' | 'delete';
+  systemSmsId?: number;
+  sender?: string;
+  timestampMs?: number;
+  body?: string;
+  createdAtMs?: number;
+}
+
 export interface NotificationPluginContract {
   checkPermission(): Promise<{ granted: boolean }>;
   requestPermission(): Promise<{ granted: boolean }>;
@@ -156,15 +166,23 @@ export interface NotificationPluginContract {
     preview: string;
     categoryId: string;
     otpCode?: string;
+    fullBody?: string;
+    systemSmsId?: number;
+    timestampMs?: number;
   }): Promise<void>;
   cancelNotification(options: { notificationId: number }): Promise<void>;
   scheduleReminder(options: ScheduleReminderOptions): Promise<{ scheduled: boolean }>;
   cancelReminder(options: { reminderId: string }): Promise<void>;
   openNotificationSettings(): Promise<void>;
   consumePendingOpen(): Promise<{ target?: NotificationOpenTarget }>;
+  drainPendingActions(): Promise<{ actions: NotificationActionEvent[] }>;
   addListener(
     eventName: 'notificationOpened',
     listenerFunc: (target: NotificationOpenTarget) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'notificationAction',
+    listenerFunc: (action: NotificationActionEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 

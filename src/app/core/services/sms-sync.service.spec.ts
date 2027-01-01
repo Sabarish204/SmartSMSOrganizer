@@ -30,6 +30,7 @@ describe('SmsSyncService', () => {
       cancelReminder: vi.fn().mockResolvedValue(undefined),
       openNotificationSettings: vi.fn().mockResolvedValue(undefined),
       consumePendingOpen: vi.fn().mockResolvedValue({}),
+      drainPendingActions: vi.fn().mockResolvedValue({ actions: [] }),
       addListener: vi.fn().mockResolvedValue({ remove: async () => undefined }),
     };
     receiverMock = {
@@ -297,5 +298,101 @@ describe('SmsSyncService', () => {
     const page3 = await sync.loadConversationMessages(convId!, 2, 4);
     expect(page3.hasMore).toBe(false);
     expect(page3.items.map((m) => m.body)).toEqual(['Thread msg 0']);
+  });
+
+  it('reuses native notificationId, passes full extras, and cancels muted category alerts', async () => {
+    await categoryDao.setNotificationsEnabled('promotions', false);
+
+    const longBody = 'Important account update: ' + 'detail '.repeat(30);
+    await sync.handleIncomingEvent(
+      {
+        systemId: 4444,
+        notificationId: 4444,
+        address: '+919800001111',
+        body: longBody,
+        timestampMs: 1_766_908_000_000,
+        isDefaultHandler: true,
+      },
+      true
+    );
+    expect(notifMock.showSmsNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notificationId: 4444,
+        systemSmsId: 4444,
+        fullBody: longBody,
+        timestampMs: 1_766_908_000_000,
+      })
+    );
+
+    await sync.handleIncomingEvent(
+      {
+        notificationId: 5555,
+        address: 'BZ-PROMO',
+        body: 'New Year Clearance Sale is live! Shop now.',
+        timestampMs: 1_766_908_100_000,
+        isDefaultHandler: false,
+      },
+      true
+    );
+    expect(notifMock.cancelNotification).toHaveBeenCalledWith({ notificationId: 5555 });
+  });
+
+  it('applies buffered mark_read action by systemSmsId and updates conversation unread count', async () => {
+    await sync.handleIncomingEvent(
+      {
+        systemId: 7777,
+        address: '+919800002222',
+        body: 'Unread incoming message',
+        timestampMs: 1_766_909_000_000,
+        isDefaultHandler: true,
+      },
+      false
+    );
+
+    vi.mocked(notifMock.drainPendingActions).mockResolvedValueOnce({
+      actions: [{ type: 'mark_read', systemSmsId: 7777 }],
+    });
+
+    const applied = await sync.drainPendingNotificationActions();
+    expect(applied).toBe(1);
+
+    const rows = await db.query<{ is_read: number }>(
+      'SELECT is_read FROM sms_messages WHERE system_sms_id = ?',
+      [7777]
+    );
+    expect(rows[0]?.is_read).toBe(1);
+
+    const convs = await db.query<{ unread_count: number }>('SELECT unread_count FROM conversations');
+    expect(convs[0]?.unread_count).toBe(0);
+  });
+
+  it('soft-deletes matching message using sender/timestamp/body fallback when not default SMS app', async () => {
+    const ts = 1_766_910_000_000;
+    await sync.handleIncomingEvent(
+      {
+        address: '+91 98000 03333',
+        body: 'Delete me from notification shade',
+        timestampMs: ts,
+        isDefaultHandler: false,
+      },
+      false
+    );
+
+    vi.mocked(notifMock.drainPendingActions).mockResolvedValueOnce({
+      actions: [
+        {
+          type: 'delete',
+          sender: '9800003333',
+          timestampMs: ts,
+          body: 'Delete me from notification shade',
+        },
+      ],
+    });
+
+    const applied = await sync.drainPendingNotificationActions();
+    expect(applied).toBe(1);
+
+    const rows = await db.query<{ is_deleted_local: number }>('SELECT is_deleted_local FROM sms_messages');
+    expect(rows[0]?.is_deleted_local).toBe(1);
   });
 });

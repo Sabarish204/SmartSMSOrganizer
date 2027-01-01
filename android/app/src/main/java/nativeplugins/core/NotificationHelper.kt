@@ -33,6 +33,11 @@ object NotificationHelper {
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
     const val EXTRA_SENDER_ADDRESS = "extra_sender_address"
+    const val EXTRA_TIMESTAMP_MS = "extra_timestamp_ms"
+
+    fun safeNotificationId(raw: Long): Int {
+        return ((raw and 0x7FFFFFFFL) % 100_000_000L).toInt()
+    }
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -78,23 +83,27 @@ object NotificationHelper {
         categoryId: String,
         otpCode: String? = null,
         fullBody: String? = null,
-        systemSmsId: Long = -1L
+        systemSmsId: Long = -1L,
+        timestampMs: Long = 0L
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
+        val safeId = safeNotificationId(notificationId.toLong())
+        val textForActions = (fullBody ?: preview).takeIf { it.isNotBlank() }
+
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            action = "com.smartsms.organizer.OPEN_SMS_$notificationId"
+            action = "com.smartsms.organizer.OPEN_SMS_$safeId"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_CONVERSATION_ID, conversationId)
             putExtra(EXTRA_SENDER_ADDRESS, sender)
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_NOTIFICATION_ID, safeId)
         }
         val contentPending = PendingIntent.getActivity(
             context,
-            notificationId,
+            safeId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -119,11 +128,14 @@ object NotificationHelper {
         val markReadIntent = Intent(context, OtpCopyReceiver::class.java).apply {
             action = ACTION_MARK_READ
             putExtra(EXTRA_SYSTEM_SMS_ID, systemSmsId)
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_NOTIFICATION_ID, safeId)
+            putExtra(EXTRA_SENDER_ADDRESS, sender)
+            putExtra(EXTRA_TIMESTAMP_MS, timestampMs)
+            if (textForActions != null) putExtra(EXTRA_MESSAGE_BODY, textForActions)
         }
         val markReadPending = PendingIntent.getBroadcast(
             context,
-            notificationId + 20_000,
+            safeId + 200_000_000,
             markReadIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -133,11 +145,14 @@ object NotificationHelper {
         val deleteIntent = Intent(context, OtpCopyReceiver::class.java).apply {
             action = ACTION_DELETE_SMS
             putExtra(EXTRA_SYSTEM_SMS_ID, systemSmsId)
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_NOTIFICATION_ID, safeId)
+            putExtra(EXTRA_SENDER_ADDRESS, sender)
+            putExtra(EXTRA_TIMESTAMP_MS, timestampMs)
+            if (textForActions != null) putExtra(EXTRA_MESSAGE_BODY, textForActions)
         }
         val deletePending = PendingIntent.getBroadcast(
             context,
-            notificationId + 30_000,
+            safeId + 300_000_000,
             deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -148,35 +163,32 @@ object NotificationHelper {
             val copyIntent = Intent(context, OtpCopyReceiver::class.java).apply {
                 action = ACTION_COPY_OTP
                 putExtra(EXTRA_OTP_VALUE, otpCode)
-                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                putExtra(EXTRA_NOTIFICATION_ID, safeId)
             }
             val copyPending = PendingIntent.getBroadcast(
                 context,
-                notificationId + 10_000,
+                safeId + 100_000_000,
                 copyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(0, "Copy OTP", copyPending)
-        } else {
-            val textToCopy = (fullBody ?: preview).takeIf { it.isNotBlank() }
-            if (textToCopy != null) {
-                val copyMsgIntent = Intent(context, OtpCopyReceiver::class.java).apply {
-                    action = ACTION_COPY_MESSAGE
-                    putExtra(EXTRA_MESSAGE_BODY, textToCopy)
-                    putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-                }
-                val copyMsgPending = PendingIntent.getBroadcast(
-                    context,
-                    notificationId + 10_000,
-                    copyMsgIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                builder.addAction(0, "Copy", copyMsgPending)
+        } else if (textForActions != null) {
+            val copyMsgIntent = Intent(context, OtpCopyReceiver::class.java).apply {
+                action = ACTION_COPY_MESSAGE
+                putExtra(EXTRA_MESSAGE_BODY, textForActions)
+                putExtra(EXTRA_NOTIFICATION_ID, safeId)
             }
+            val copyMsgPending = PendingIntent.getBroadcast(
+                context,
+                safeId + 100_000_000,
+                copyMsgIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Copy", copyMsgPending)
         }
 
         try {
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            NotificationManagerCompat.from(context).notify(safeId, builder.build())
         } catch (_: SecurityException) {
             // Permission revoked mid-flight.
         }
@@ -220,6 +232,6 @@ object NotificationHelper {
     }
 
     fun cancel(context: Context, notificationId: Int) {
-        NotificationManagerCompat.from(context).cancel(notificationId)
+        NotificationManagerCompat.from(context).cancel(safeNotificationId(notificationId.toLong()))
     }
 }

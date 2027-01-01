@@ -58,26 +58,22 @@ object SmsIncomingHelper {
             }
         }
 
+        val otpHint = extractOtpHint(body)
+        val notifId = NotificationHelper.safeNotificationId(systemId ?: timestampMs)
+        val convId = NotificationHelper.safeNotificationId(threadId ?: address.hashCode().toLong())
+        val categoryId = if (otpHint != null) "otp" else "personal"
+        val preview = if (body.length > 140) body.take(140) + "…" else body
+
         val event = JSONObject().apply {
             if (systemId != null) put("systemId", systemId)
             if (threadId != null) put("threadId", threadId)
+            put("notificationId", notifId)
             put("address", address)
             put("body", body)
             put("timestampMs", timestampMs)
             if (subId != null) put("subId", subId)
             put("isDefaultHandler", isDefaultHandler)
         }
-
-        val deliveredLive = SmsReceiverPlugin.dispatchIncoming(event)
-        if (!deliveredLive) {
-            SmsEventBuffer.enqueue(context, event)
-        }
-
-        val otpHint = extractOtpHint(body)
-        val notifId = ((systemId ?: timestampMs) and 0x7FFFFFFFL).toInt()
-        val convId = ((threadId ?: address.hashCode().toLong()) and 0x7FFFFFFFL).toInt()
-        val categoryId = if (otpHint != null) "otp" else "personal"
-        val preview = if (body.length > 140) body.take(140) + "…" else body
 
         NotificationHelper.showSmsNotification(
             context = context,
@@ -88,7 +84,13 @@ object SmsIncomingHelper {
             categoryId = categoryId,
             otpCode = otpHint,
             fullBody = body,
-            systemSmsId = systemId ?: -1L
+            systemSmsId = systemId ?: -1L,
+            timestampMs = timestampMs
         )
+
+        val deliveredLive = SmsReceiverPlugin.dispatchIncoming(event)
+        if (!deliveredLive) {
+            SmsEventBuffer.enqueue(context, event)
+        }
     }
 }

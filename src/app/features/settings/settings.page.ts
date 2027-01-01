@@ -158,7 +158,7 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
         <button type="button" class="s-row" (click)="aboutOpen.set(true)">
           <svg lucideInfo [size]="21" class="s-ic"></svg>
           <span class="s-label">About</span>
-          <span class="s-val">v2.17</span>
+          <span class="s-val">v2.18</span>
         </button>
       </div>
 
@@ -204,7 +204,7 @@ import { formatRelativeTime } from '../../shared/utils/formatters';
                 <svg lucideX [size]="18"></svg>
               </button>
             </div>
-            <p class="muted-note">Version 2.17 (Midnight Minimal UI). 100% offline SMS categorization, unlimited SMS sync with keyset paging, OTP detection, transaction parsing, custom message rules, fast FTS5 search, swipeable tabs, Daily/Weekly/Monthly AES-256-GCM Google Drive backup with past backup status, and built-in GitHub Releases updater.</p>
+            <p class="muted-note">Version 2.18 (Midnight Minimal UI). 100% offline SMS categorization, unlimited SMS sync with keyset paging, OTP detection, transaction parsing, custom message rules, fast FTS5 search, swipeable tabs, working notification actions (Mark read, Delete, Copy), Daily/Weekly/Monthly AES-256-GCM Google Drive backup with past backup status, and built-in GitHub Releases updater.</p>
           </div>
         </div>
       }

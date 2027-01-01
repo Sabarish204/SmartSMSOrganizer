@@ -6,7 +6,11 @@ import {
   SMS_RECEIVER_PLUGIN,
   SMS_ROLE_PLUGIN,
 } from '../native/native-plugins';
-import type { IncomingSmsEvent, NotificationOpenTarget } from '../native/plugins.types';
+import type {
+  IncomingSmsEvent,
+  NotificationActionEvent,
+  NotificationOpenTarget,
+} from '../native/plugins.types';
 import { CategoryId } from '../models/category.model';
 import {
   BlockedSenderItem,
@@ -90,6 +94,7 @@ export class SmsSyncService {
   readonly syncTotal = signal(0);
   readonly syncLabel = signal('Syncing messages…');
   private listenerHandle: PluginListenerHandle | null = null;
+  private notifActionHandle: PluginListenerHandle | null = null;
   private lastResumeRefreshAt = 0;
   private readonly initialSyncFlagKey = 'smartsms.initial_sync_done_v1';
 
@@ -211,7 +216,15 @@ export class SmsSyncService {
    * rate-limited to protect battery and avoid unnecessary re-hydration.
    */
   async refreshOnResume(minIntervalMs = 60_000): Promise<void> {
-    if (!Capacitor.isNativePlatform() || this.isSyncing()) return;
+    if (!Capacitor.isNativePlatform()) return;
+    if (this.db.status() === 'ready') {
+      try {
+        await this.drainPendingNotificationActions();
+      } catch {
+        // Non-blocking drain error.
+      }
+    }
+    if (this.isSyncing()) return;
     const now = Date.now();
     if (now - this.lastResumeRefreshAt < minIntervalMs) return;
 
@@ -331,10 +344,23 @@ export class SmsSyncService {
     this.listenerHandle = await this.receiver.addListener('smsReceived', (event) => {
       void this.handleIncomingEvent(event, true);
     });
+    if (!this.notifActionHandle) {
+      this.notifActionHandle = await this.notifications.addListener(
+        'notificationAction',
+        (action) => {
+          void this.applyNotificationAction(action);
+        }
+      );
+    }
     await this.drainHeadlessEvents();
+    await this.drainPendingNotificationActions();
   }
 
   async stopLiveListener(): Promise<void> {
+    if (this.notifActionHandle) {
+      await this.notifActionHandle.remove();
+      this.notifActionHandle = null;
+    }
     if (!this.listenerHandle) return;
     await this.listenerHandle.remove();
     this.listenerHandle = null;
@@ -365,6 +391,103 @@ export class SmsSyncService {
     }
 
     return { processed: events.length, inserted, duplicates };
+  }
+
+  /**
+   * Drains Mark read / Delete notification actions tapped while the app was closed/backgrounded
+   * and applies them to local SQLite so inbox state matches the user's notification tap.
+   */
+  async drainPendingNotificationActions(): Promise<number> {
+    if (this.db.status() !== 'ready') return 0;
+    const { actions } = await this.notifications.drainPendingActions();
+    if (!actions || actions.length === 0) return 0;
+
+    let applied = 0;
+    for (const action of actions) {
+      if (await this.applyNotificationAction(action, false)) {
+        applied += 1;
+      }
+    }
+    if (applied > 0 && Capacitor.isNativePlatform()) {
+      await this.hydrateStoreFromDatabase();
+    }
+    return applied;
+  }
+
+  async applyNotificationAction(
+    action: NotificationActionEvent,
+    rehydrate = true
+  ): Promise<boolean> {
+    if (this.db.status() !== 'ready') return false;
+    const target = await this.findMessageForNotificationAction(action);
+    if (!target) return false;
+
+    const now = Date.now();
+    if (action.type === 'mark_read') {
+      await this.db.run(
+        'UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE id = ?',
+        [now, target.id]
+      );
+      await this.convDao.recalculateStats(target.conversation_id);
+      if (rehydrate && Capacitor.isNativePlatform()) {
+        await this.hydrateStoreFromDatabase();
+      }
+      return true;
+    }
+
+    if (action.type === 'delete') {
+      // Soft-delete so non-default SMS mode does not re-import the deleted message on next sync.
+      await this.db.run(
+        'UPDATE sms_messages SET is_deleted_local = 1, updated_at = ? WHERE id = ?',
+        [now, target.id]
+      );
+      await this.convDao.recalculateStats(target.conversation_id);
+      if (rehydrate && Capacitor.isNativePlatform()) {
+        await this.hydrateStoreFromDatabase();
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private async findMessageForNotificationAction(
+    action: NotificationActionEvent
+  ): Promise<{ id: number; conversation_id: number } | null> {
+    if (action.systemSmsId && action.systemSmsId > 0) {
+      const bySys = await this.db.query<{ id: number; conversation_id: number }>(
+        'SELECT id, conversation_id FROM sms_messages WHERE system_sms_id = ? LIMIT 1',
+        [action.systemSmsId]
+      );
+      if (bySys[0]) return bySys[0];
+    }
+
+    if (action.sender && action.timestampMs && action.timestampMs > 0) {
+      const normSender = normalizeAddress(action.sender);
+      const candidates = await this.db.query<{
+        id: number;
+        conversation_id: number;
+        address: string;
+        body: string;
+      }>(
+        `SELECT id, conversation_id, address, body FROM sms_messages
+         WHERE is_deleted_local = 0 AND ABS(timestamp_ms - ?) <= 5000
+         ORDER BY ABS(timestamp_ms - ?) ASC
+         LIMIT 20`,
+        [action.timestampMs, action.timestampMs]
+      );
+      const exactBody = action.body
+        ? candidates.find(
+            (c) => normalizeAddress(c.address) === normSender && c.body === action.body
+          )
+        : undefined;
+      if (exactBody) return { id: exactBody.id, conversation_id: exactBody.conversation_id };
+
+      const bySender = candidates.find((c) => normalizeAddress(c.address) === normSender);
+      if (bySender) return { id: bySender.id, conversation_id: bySender.conversation_id };
+    }
+
+    return null;
   }
 
   async importSystemMessages(
@@ -546,6 +669,7 @@ export class SmsSyncService {
     if (notifyUser && !result.duplicate && result.messageId !== null) {
       const cat = await this.categoryDao.findById(result.classification.categoryId);
       const allowed = cat ? cat.notifications_enabled === 1 : true;
+      const notifId = event.notificationId ?? result.messageId;
       if (allowed) {
         let localConvId = result.messageId;
         if (this.db.status() === 'ready') {
@@ -561,13 +685,18 @@ export class SmsSyncService {
         }
         const preview = event.body.length > 140 ? event.body.slice(0, 140) + '…' : event.body;
         await this.notifications.showSmsNotification({
-          notificationId: result.messageId,
+          notificationId: notifId,
           conversationId: localConvId,
           sender: event.address,
           preview,
           categoryId: result.classification.categoryId,
           otpCode: result.classification.otp?.otpCode,
+          fullBody: event.body,
+          systemSmsId: event.systemId,
+          timestampMs: event.timestampMs,
         });
+      } else if (event.notificationId !== undefined) {
+        await this.notifications.cancelNotification({ notificationId: event.notificationId });
       }
     }
 

@@ -1,9 +1,11 @@
 package com.smartsms.organizer.nativeplugins
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
@@ -12,8 +14,10 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import com.smartsms.organizer.nativeplugins.core.NotificationActionBuffer
 import com.smartsms.organizer.nativeplugins.core.NotificationHelper
 import com.smartsms.organizer.nativeplugins.core.ReminderWorker
+import org.json.JSONObject
 
 @CapacitorPlugin(
     name = "NotificationPlugin",
@@ -46,6 +50,19 @@ class NotificationPlugin : Plugin() {
                 pendingOpenTarget = payload
             }
         }
+
+        @JvmStatic
+        fun dispatchNotificationAction(context: Context, action: JSONObject) {
+            val instance = activeInstance
+            if (instance != null && instance.hasListeners("notificationAction")) {
+                val payload = runCatching { JSObject(action.toString()) }.getOrNull()
+                if (payload != null) {
+                    instance.notifyListeners("notificationAction", payload)
+                    return
+                }
+            }
+            NotificationActionBuffer.enqueue(context.applicationContext, action)
+        }
     }
 
     override fun load() {
@@ -65,6 +82,17 @@ class NotificationPlugin : Plugin() {
         call.resolve(JSObject().apply {
             if (target != null) put("target", target)
         })
+    }
+
+    @PluginMethod
+    fun drainPendingActions(call: PluginCall) {
+        val drained = NotificationActionBuffer.drainAll(context)
+        val out = JSArray()
+        for (i in 0 until drained.length()) {
+            val obj = drained.optJSONObject(i) ?: continue
+            runCatching { JSObject(obj.toString()) }.getOrNull()?.let { out.put(it) }
+        }
+        call.resolve(JSObject().apply { put("actions", out) })
     }
 
     @PluginMethod
@@ -102,12 +130,16 @@ class NotificationPlugin : Plugin() {
 
     @PluginMethod
     fun showSmsNotification(call: PluginCall) {
-        val notificationId = call.getInt("notificationId") ?: (System.currentTimeMillis() and 0x7FFFFFFFL).toInt()
+        val rawId = call.getInt("notificationId")?.toLong() ?: System.currentTimeMillis()
+        val notificationId = NotificationHelper.safeNotificationId(rawId)
         val conversationId = call.getInt("conversationId", 0) ?: 0
         val sender = call.getString("sender") ?: "Message"
         val preview = call.getString("preview") ?: ""
         val categoryId = call.getString("categoryId") ?: "messages"
         val otpCode = call.getString("otpCode")
+        val fullBody = call.getString("fullBody")
+        val systemSmsId = call.getLong("systemSmsId") ?: -1L
+        val timestampMs = call.getLong("timestampMs") ?: 0L
 
         NotificationHelper.showSmsNotification(
             context = context,
@@ -116,7 +148,10 @@ class NotificationPlugin : Plugin() {
             sender = sender,
             preview = preview,
             categoryId = categoryId,
-            otpCode = otpCode
+            otpCode = otpCode,
+            fullBody = fullBody,
+            systemSmsId = systemSmsId,
+            timestampMs = timestampMs
         )
         call.resolve()
     }
